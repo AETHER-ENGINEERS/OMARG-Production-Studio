@@ -125,6 +125,8 @@ class Project:
         default_factory=lambda: {"mode": "Overdub", "count": 0, "monitor": False}
     )
     loop: list = field(default_factory=list)
+    lyrics: str = ""
+    lyric_versions: list = field(default_factory=list)
 
     @property
     def clock(self):

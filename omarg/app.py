@@ -104,6 +104,8 @@ class Window(QMainWindow):
         super().__init__()
         self.project = project or night_transit()
         self.settings = QSettings("AETHER-ENGINEERS", "OMARG Studio")
+        self.provider_secrets = {}
+        self.model_window = None
         self.trusted = set(self.settings.value("trustedVST", [], type=list))
         self.path = None
         self.dirty = False
@@ -351,7 +353,7 @@ class Window(QMainWindow):
                 "AI workers",
                 "disk",
                 self.worker_menu,
-                "Connect an ACE-Step worker",
+                "Browse music, voice and lyrics models or connect an ACE-Step worker",
                 "flat",
             )
         )
@@ -546,6 +548,10 @@ class Window(QMainWindow):
         self.changed()
 
     def install(self, project, new=True):
+        if new and self.model_window:
+            self.model_window.close()
+            self.model_window.deleteLater()
+            self.model_window = None
         self.transport.stop()
         self.project = project
         self.transport.project = project
@@ -706,7 +712,7 @@ class Window(QMainWindow):
             ("Sections and loop range…", self.range_dialog),
             ("Recording setup…", self.recording_setup),
             ("Audio and MIDI settings…", self.devices),
-            ("VST3 browser…", self.plugin_menu),
+            ("Plugin browser…", self.plugin_menu),
             ("Edit shortcuts…", self.edit_shortcuts),
             ("Open Night Transit demo", lambda: self.new(True)),
         ]:
@@ -900,7 +906,7 @@ class Window(QMainWindow):
             ("Load multisample / sample…", self.load_sample),
             ("Separate selected clip into stems…", self.separate_stems),
             ("Add effect…", self.add_effect),
-            ("VST3 browser…", self.plugin_menu),
+            ("Plugin browser…", self.plugin_menu),
             ("Freeze to audio", self.freeze),
             ("Remove track", self.remove_track),
         ]:
@@ -1947,7 +1953,15 @@ class Window(QMainWindow):
         on = msg.type == "note_on" and msg.velocity > 0
         stamp = max(0, tr.elapsed_capture - (time.monotonic() - received))
         for t in self.project.tracks:
-            if not t.armed or t.voice == "Audio":
+            plug_lane = next(
+                (
+                    lane
+                    for lane in tr.engine.lanes
+                    if lane.track.id == t.id and (lane.instrument or lane.legacy_audio)
+                ),
+                None,
+            )
+            if not t.armed or (t.voice == "Audio" and not plug_lane):
                 continue
             key = t.id, msg.channel, msg.note
             if not on or key in self.held:
@@ -1959,14 +1973,6 @@ class Window(QMainWindow):
                     self.recorded.setdefault(t.id, []).append(
                         (start, max(start, stamp), msg.note, vel)
                     )
-            plug_lane = next(
-                (
-                    lane
-                    for lane in tr.engine.lanes
-                    if lane.track.id == t.id and lane.instrument
-                ),
-                None,
-            )
             if plug_lane:
                 plug_lane.live_messages.append((bytes(msg.bytes()), 0.0))
             if on:
@@ -2337,7 +2343,7 @@ class Window(QMainWindow):
             )
             action(sub, "Remove", lambda spec=fx: self.remove_fx(spec))
         action(menu, "Add built-in effect…", self.add_effect)
-        action(menu, "Add VST3…", self.plugin_menu)
+        action(menu, "Add plugin…", self.plugin_menu)
         self.popup(menu)
 
     def add_effect(self):
@@ -2376,20 +2382,15 @@ class Window(QMainWindow):
         self.changed()
 
     def plugin_menu(self):
-        import pedalboard as pb
+        from .plugin_library import choose_plugin
 
+        if not self.track or not self.track.instrument:
+            return choose_plugin(self)
         menu = QMenu(self)
-        for path in sorted(set(pb.VST3Plugin.installed_plugins) | self.trusted):
-            action(
-                menu,
-                Path(path).stem,
-                lambda p=path: self.run(lambda: self.scan_plugin(p)),
-            )
-        action(menu, "Browse VST3 file…", lambda: self.run(self.browse_plugin))
         action(
             menu,
-            "Browse VST3 bundle directory…",
-            lambda: self.run(lambda: self.browse_plugin(True)),
+            "Browse plugin library…",
+            lambda: self.run(lambda: choose_plugin(self)),
         )
         if self.track and self.track.instrument:
             action(
@@ -2407,21 +2408,12 @@ class Window(QMainWindow):
             action(menu, "Remove instrument", lambda: self.set_patch("Prism Keys"))
         self.popup(menu)
 
-    def browse_plugin(self, bundle=False):
-        path = (
-            QFileDialog.getExistingDirectory(self, "Select .vst3 bundle")
-            if bundle
-            else QFileDialog.getOpenFileName(self, "Select VST3", "", "VST3 (*.vst3)")[
-                0
-            ]
-        )
-        if path:
-            self.scan_plugin(path)
-
     def scan_plugin(self, path):
         path = str(Path(path).resolve())
-        if Path(path).suffix.lower() != ".vst3":
-            raise ValueError("Choose a .vst3 file or bundle.")
+        from .plugin_library import check_platform, plugin_format
+
+        check_platform(path)
+        fmt = plugin_format(path)
         if not self.track:
             raise ValueError("Select a destination track.")
         from .plugins import Plugin
@@ -2430,29 +2422,32 @@ class Window(QMainWindow):
         names = scanner.info
         scanner.close()
         if not names:
-            raise ValueError("No VST3 components found.")
+            raise ValueError("No compatible components found.")
         name = names[0]
         if len(names) > 1:
             name, ok = QInputDialog.getItem(
-                self, "VST3 components", "Component", names, editable=False
+                self, "Plugin components", "Component", names, editable=False
             )
             if not ok:
                 return
-        self.trusted.add(path)
-        self.settings.setValue("trustedVST", sorted(self.trusted))
-        spec = {"path": path, "name": name}
-        plugin = open_plugin(spec, self.trusted)
-        spec["state"] = plugin.call("state")
-        self.remember()
-        if plugin.is_instrument:
-            self.track.instrument = spec
-        else:
-            self.track.fx.append(spec)
-        self.changed()
-        self.info(
-            f"Loaded {name} · " + ("instrument" if plugin.is_instrument else "effect")
-        )
-        plugin.close()
+        spec = {"path": path, "name": name, "format": fmt}
+        plugin = open_plugin(spec, self.trusted | {path})
+        try:
+            spec["state"] = plugin.call("state")
+            self.remember()
+            if plugin.is_instrument:
+                self.track.instrument = spec
+            else:
+                self.track.fx.append(spec)
+            self.trusted.add(path)
+            self.settings.setValue("trustedVST", sorted(self.trusted))
+            self.changed()
+            self.info(
+                f"Loaded {name} · {fmt} "
+                + ("instrument" if plugin.is_instrument else "effect")
+            )
+        finally:
+            plugin.close()
 
     def plugin_params(self, spec, editor=False):
         plugin = open_plugin(spec, self.trusted)
@@ -2464,7 +2459,7 @@ class Window(QMainWindow):
                 if not params:
                     raise ValueError("This plugin exposes no editable parameters.")
                 key, ok = QInputDialog.getItem(
-                    self, "VST3 parameters", "Parameter", list(params), editable=False
+                    self, "Plugin parameters", "Parameter", list(params), editable=False
                 )
                 if not ok:
                     return
@@ -2587,7 +2582,8 @@ class Window(QMainWindow):
         row.addWidget(label("LISTENING HISTORY", 10, DIM, True, True))
         row.addStretch()
         row.addWidget(self.btn("Import candidate", "folder", self.import_candidate))
-        row.addWidget(self.btn("Generate", "plus", self.generate))
+        row.addWidget(self.btn("Models and lyrics", "plus", self.model_panel))
+        row.addWidget(self.btn("ACE-Step", None, self.generate))
         if not self.project.comments:
             lay.addWidget(
                 label(
@@ -2864,8 +2860,18 @@ class Window(QMainWindow):
         take["status"] = "Rejected"
         self.changed(False)
 
+    def model_panel(self):
+        from .model_panel import ModelPanel
+
+        if self.model_window is None:
+            self.model_window = ModelPanel(self)
+        self.model_window.show()
+        self.model_window.raise_()
+        self.model_window.activateWindow()
+
     def worker_menu(self):
         menu = QMenu(self)
+        action(menu, "Models and lyrics…", lambda: self.run(self.model_panel))
         action(menu, "Connect ACE-Step worker…", lambda: self.run(self.connect_worker))
         if self.settings.value("worker", ""):
             action(menu, "Generate candidate…", lambda: self.run(self.generate))
@@ -2931,7 +2937,7 @@ class Window(QMainWindow):
             [
                 ("Model", models),
                 ("Musical direction", ("text", "")),
-                ("Lyrics", ("text", "")),
+                ("Lyrics", ("text", self.project.lyrics)),
                 ("Duration (s)", (30, 3, 600, 1)),
                 ("Seed (−1 for random)", (-1, -1, 2147483647, 1)),
             ],
@@ -3009,7 +3015,7 @@ class Window(QMainWindow):
             [
                 ("Model", models),
                 ("Musical direction", ("text", "")),
-                ("Lyrics", ("text", "")),
+                ("Lyrics", ("text", self.project.lyrics)),
                 ("Context start (quarter notes)", str(lo)),
                 ("Context end (quarter notes)", str(hi)),
             ],

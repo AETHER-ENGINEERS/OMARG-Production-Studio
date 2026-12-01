@@ -1,4 +1,4 @@
-"""Opt-in device and VST3 integration checks using the operator's selected fixtures."""
+"""Opt-in audio-device and native-plugin integration checks."""
 
 import os
 import time
@@ -35,16 +35,26 @@ class DeviceTests(unittest.TestCase):
         w.transport.failed.connect(errors.append)
         w.play(True)
         loop = QEventLoop()
-        QTimer.singleShot(
-            750,
-            lambda: w.on_midi(
-                Message("note_on", note=70, velocity=93), time.monotonic()
-            ),
-        )
-        QTimer.singleShot(
-            1180, lambda: w.on_midi(Message("note_off", note=70), time.monotonic())
-        )
-        QTimer.singleShot(2600, loop.quit)
+
+        def note_on():
+            w.on_midi(Message("note_on", note=70, velocity=93), time.monotonic())
+
+        def note_off():
+            w.on_midi(Message("note_off", note=70), time.monotonic())
+
+        def wait_for_capture(target):
+            deadline = time.monotonic() + 4
+            while w.transport.elapsed_capture < target and time.monotonic() < deadline:
+                QTimer.singleShot(100, loop.quit)
+                loop.exec()
+            self.assertGreaterEqual(w.transport.elapsed_capture, target)
+
+        wait_for_capture(0.1)
+        start = w.transport.elapsed_capture
+        note_on()
+        wait_for_capture(start + 0.25)
+        note_off()
+        QTimer.singleShot(1200, loop.quit)
         loop.exec()
         w.stop()
         self.assertFalse(errors)
@@ -55,7 +65,11 @@ class DeviceTests(unittest.TestCase):
         data, rate = sf.read(io.BytesIO(w.project.assets[pat.asset]))
         self.assertGreater(len(data), rate / 2)
         self.assertGreater(abs(data).max(), 0.01)
-        performance = w.project.patterns[keys.regions[-1].pattern]
+        performance = next(
+            pattern
+            for pattern in w.project.patterns.values()
+            if pattern.name.startswith(keys.name + " · take")
+        )
         self.assertEqual(performance.notes[0].pitch, 70)
         self.assertAlmostEqual(performance.notes[0].velocity, 93 / 127)
         self.assertGreater(performance.notes[0].length, 0)
@@ -67,12 +81,29 @@ class DeviceTests(unittest.TestCase):
         "Requires native VST3 instrument and effect fixtures",
     )
     def test_external_instrument_and_effect_restore_render(self):
+        self.check_plugin_pair("OMARG_TEST")
+
+    @unittest.skipUnless(
+        os.getenv("OMARG_TEST_LEGACY_VSTI") and os.getenv("OMARG_TEST_LEGACY_VSTFX"),
+        "Requires native VST2 fixtures",
+    )
+    def test_legacy_instrument_effect_and_state(self):
+        self.check_plugin_pair("OMARG_TEST_LEGACY")
+
+    @unittest.skipUnless(
+        os.getenv("OMARG_TEST_AU_VSTI") and os.getenv("OMARG_TEST_AU_VSTFX"),
+        "Requires installed macOS Audio Units",
+    )
+    def test_audio_unit_instrument_effect_and_state(self):
+        self.check_plugin_pair("OMARG_TEST_AU")
+
+    def check_plugin_pair(self, prefix):
         p = blank()
         t = p.tracks[0]
         pat = p.pattern("Phrase", 4, [Note(F(0), F(1), 60, 0.8)])
         t.regions.append(Region(pat.id, F(0), F(4)))
         trusted = set()
-        for variable in ("OMARG_TEST_VSTI", "OMARG_TEST_VSTFX"):
+        for variable in (prefix + "_VSTI", prefix + "_VSTFX"):
             path = str(Path(os.environ[variable]).resolve())
             trusted.add(path)
             discovery = Plugin({"path": path}, trusted, scan=True)

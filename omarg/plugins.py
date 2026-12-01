@@ -1,17 +1,23 @@
-"""VST3 components run in disposable processes, including during discovery and editing."""
+"""Native plugins run in crash-isolation child processes."""
 
 import base64
 from multiprocessing import get_context
 from pathlib import Path
 import weakref
+from .plugin_library import plugin_format, check_platform, run_legacy
 
 
 def worker(pipe, path, name, state, scan):
     import pedalboard as pb
 
     try:
+        check_platform(path)
+        fmt = plugin_format(path)
+        if fmt == "VST2":
+            return run_legacy(pipe, path, state, scan)
         if scan:
-            pipe.send((True, pb.VST3Plugin.get_plugin_names_for_file(path)))
+            backend = pb.AudioUnitPlugin if fmt == "AU" else pb.VST3Plugin
+            pipe.send((True, backend.get_plugin_names_for_file(path)))
             return
         plugin = pb.load_plugin(path, plugin_name=name)
         if state:
@@ -87,8 +93,9 @@ def shutdown(process, pipe):
 class Plugin:
     def __init__(self, spec, trusted, scan=False):
         self.path = str(Path(spec["path"]).resolve())
+        self.format = plugin_format(self.path)
         if self.path not in trusted:
-            raise ValueError("Authorize the installed VST3 in the Devices menu")
+            raise ValueError("Authorize the installed plugin in the Plugin browser")
         if not Path(self.path).exists():
             raise ValueError("Missing plugin: " + self.path)
         ctx = get_context("spawn")

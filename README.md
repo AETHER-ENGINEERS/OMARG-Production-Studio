@@ -19,9 +19,9 @@ python -m pip install .
 python -m omarg
 ```
 
-The **Desktop studio** GitHub Actions workflow builds platform archives for Windows x64, Apple Silicon macOS, and Linux x64. Each job launches its packaged executable and checks a stereo render before uploading its archive. Open a successful run and download the artifact for your platform.
+The **Desktop studio** GitHub Actions workflow builds platform archives for Windows x64, Apple Silicon and Intel macOS, and Linux x64. Each job launches its packaged executable and checks a stereo render before uploading its archive. Open a successful run and download the artifact for your platform.
 
-[Desktop guide and acceptance status](docs/desktop.md)
+[Desktop guide and acceptance status](docs/desktop.md) · [Legacy plugins, local model workers, and lyrics providers](docs/connections.md)
 
 ## One project, three ways to make music
 
@@ -77,7 +77,7 @@ Training is one optional tool in the production environment. Recording, composit
 
 ## A desktop built for long sessions
 
-The native desktop Studio targets Windows 10 x64, Apple Silicon macOS, and Linux desktops including GNOME. Keep the arrangement, transport, and inspector in view while opening the piano roll or mixer. Use editable shortcuts, keyboard navigation, zoom, and workspace layouts that fit the job. A browser companion is optional.
+The native desktop Studio targets Windows 10 x64, Apple Silicon and Intel macOS, and Linux desktops including GNOME. Keep the arrangement, transport, and inspector in view while opening the piano roll or mixer. Use editable shortcuts, keyboard navigation, zoom, and workspace layouts that fit the job. A browser companion is optional.
 
 The interface uses deep aubergine, forest green, and antique gold, with readable meters, clear track colors, and unmistakable playback and recording states. Clip previews show the actual notes and audio inside them. The launcher has the immediacy of a playable instrument, and the arrangement, piano roll, and mixer have the depth to support a full production day.
 

@@ -1,6 +1,6 @@
 """Block renderer shared by the audio device, the launcher and file delivery."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import io
 import math
@@ -134,6 +134,9 @@ class Lane:
                     self.chain.append(cls(**(defaults | spec.get("params", {}))))
             except (ValueError, RuntimeError, KeyError, ImportError, OSError) as exc:
                 warnings.append(f"{track.name} · {exc}")
+        self.legacy_audio = any(
+            getattr(fx, "format", None) == "VST2" for fx in self.chain
+        )
         for r in track.regions:
             p = project.patterns[r.pattern]
             a, b = self.sample(r.at), self.sample(r.at + r.length)
@@ -244,7 +247,24 @@ class Lane:
                         *sorted((self.sample(beat(at)), v) for at, v in points)
                     )
                     plug.call("set", key, float(np.interp(start, positions, values)))
-        if self.instrument is not None:
+        clock_info = None
+        if self.legacy_audio or getattr(self.instrument, "format", None) == "VST2":
+            pos = self.clock.position(start / self.rate)
+            index = max(0, bisect_right(self.clock.positions, pos) - 1)
+            marker = self.clock.markers[index]
+            _, bar, _, meter = self.clock.measure(pos)
+            tempo = (
+                marker.bpm + self.clock.slopes[index] * float(pos - marker.at)
+            ) * float(marker.pulse)
+            clock_info = (
+                start,
+                float(pos),
+                tempo,
+                float(bar),
+                meter.numerator,
+                meter.denominator,
+            )
+        if self.instrument is not None or self.legacy_audio:
             msgs = [
                 (msg, (at - start) / self.rate)
                 for at, msg in self.messages[
@@ -255,10 +275,14 @@ class Lane:
             ]
             msgs += self.live_messages
             self.live_messages = []
-            data = self.instrument.call("midi", msgs, size / self.rate, self.rate)
+        if self.instrument is not None:
+            timing = (clock_info,) if self.instrument.format == "VST2" else ()
+            data = self.instrument.call(
+                "midi", msgs, size / self.rate, self.rate, *timing
+            )
             count = min(size, data.shape[-1])
             out[:, :count] += data[:, :count]
-        elif not self.track.instrument:
+        elif not self.track.instrument and self.track.voice != "Audio":
             for e in self.events[
                 bisect_left(self.starts, start - self.longest) : bisect_left(
                     self.starts, end
@@ -350,7 +374,12 @@ class Lane:
             out[:, lo - start : hi - start] += buf * self.fade(frames, left, right, r)
         for effect in self.chain:
             if hasattr(effect, "call"):
-                out = effect.call("audio", out, self.rate)
+                extra = (msgs, clock_info) if effect.format == "VST2" else ()
+                out = (
+                    effect.call("audio", out, self.rate, *extra)
+                    if out.shape[-1]
+                    else out
+                )
             else:
                 out = effect(out, self.rate, reset=False)
             if not out.shape[-1]:

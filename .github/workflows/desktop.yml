@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2022, macos-15]
+        os: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +25,8 @@ jobs:
           sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libpulse0 libasound2
       - name: Install studio and packager
         run: python -m pip install . pyinstaller
+      - name: Prepare native legacy plugin fixtures
+        run: python tests/legacy_fixtures.py
       - name: Run session and desktop tests
         env:
           QT_QPA_PLATFORM: offscreen

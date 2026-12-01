@@ -22,7 +22,7 @@ Conductor positions, note lengths, clip offsets, and cycles accept fractions of 
 
 Factory patches include drums, bass, keys, pluck, lead, and pad voices. Track settings expose attack and release. **Load multisample / sample** maps an audio file to a root pitch, key range, and velocity range. **Slice audio to sampler** builds playable keys from equal subdivisions of the selected region.
 
-Open **VST3 browser** to select an installed instrument or effect for the selected track. File and directory bundle selectors are both available. Scanning and hosting use child processes. Project data preserves plugin paths, component names, state, and parameter curves. Select a plugin locally before a project can instantiate it on that computer. Missing instruments remain silent and keep their saved state. A saved frozen track remains playable. Static and automated parameters are available through the browser or insert menu.
+Open **Plugin browser** to select an installed instrument or effect for the selected track. Use standard or custom plugin folders, filter the library, or select an individual file or bundle. VST2 and VST3 are supported in matching native architectures. macOS also supports installed Audio Units. Scanning and hosting use child processes. Project data preserves plugin paths, component names, state, and parameter curves. Select a plugin locally before a project can instantiate it on that computer. Missing instruments remain silent and keep their saved state. A saved frozen track remains playable. Static and automated parameters are available through the browser or insert menu.
 
 ## Listen, revise, and recover
 
@@ -31,6 +31,8 @@ Open **VST3 browser** to select an installed instrument or effect for the select
 A saved `.omarg` is a portable archive containing its session, audio, candidates, and referenced listening snapshots. Save uses atomic replacement. Changes also create an application-local recovery copy. After an interrupted session, choose **Recover session** in the Studio menu. Undo and redo cover edits within the current session.
 
 ## Optional models and workers
+
+**AI workers → Models and lyrics** manages local or LAN music and speech workers, compatible speech services, and cloud or local lyric writers. Saved lyrics populate the ACE-Step generation form. [Connection setup](connections.md)
 
 **AI workers → Connect ACE-Step worker** queries a running ACE-Step 1.5 API for its models. Generate a full-take candidate from lyrics and direction, or use a model supporting repaint to revise a selected clip. The repaint dialog shows the destination, write bounds, worker address, and context range. Only the selected track's rendered context is uploaded. Accepted revisions preserve the surrounding arrangement and original source. Project jobs keep their worker ID and can be checked after reopening. Model weights and a worker server are separate installations.
 
@@ -42,12 +44,12 @@ The worker controls also support loading or disabling a compatible style adapter
 | --- | --- | --- |
 | Playback and recording | Shared arrangement and export renderer, quantized scene capture, count-in, punch, alternate passes, MIDI and multichannel input selection | Physical-interface latency and dropout measurements, simultaneous independent devices, sustained large-session testing |
 | Editing and instruments | Linked MIDI and audio patterns, note and step editors, non-destructive fades and trims, region transpose, sample layers, slicing and take comping | Articulation editing, transient-aware slicing, graphical automation and broader factory sound design |
-| Plugins and mixing | Isolated VST3 instruments and stereo effects, state recall, parameter automation, freeze, group buses, reverb send and track-triggered ducking | Multi-output VSTi routing, native plugin sidechain buses, comprehensive delay compensation validation and editable master inserts |
-| AI and listening | ACE-Step job submission and recovery, bounded repaint, adapter controls, local Demucs integration and revision-pinned listening | Real-model end-to-end qualification, dataset preparation UI, coordinated multi-track revisions and collaborator permissions |
-| Desktop delivery | Qt desktop UI, portable sessions, source installation and a three-platform packaging workflow | Signed installers, hardware and accessibility qualification, workload comparisons with commercial DAWs |
+| Plugins and mixing | Isolated VST2/VST3 instruments and stereo effects, macOS Audio Units, state recall, parameter automation, freeze, group buses, reverb send and track-triggered ducking | Multi-output VSTi routing, native plugin sidechain buses, comprehensive delay compensation validation and editable master inserts |
+| AI and listening | ACE-Step job submission and recovery, bounded repaint, adapter controls, MusicGen and Piper LAN worker, compatible music, voice and lyrics connections, local Demucs integration and revision-pinned listening | Large-model and cross-platform qualification, durable jobs for the MusicGen worker, reference-melody conditioning, dataset preparation UI, coordinated multi-track revisions and collaborator permissions |
+| Desktop delivery | Qt desktop UI, portable sessions, source installation and four native build targets | Signed installers, hardware and accessibility qualification, workload comparisons with commercial DAWs |
 
 ## Verification
 
-Run `python -m unittest discover -s tests -v`. GUI tests use the Qt offscreen platform. For a duplex loopback device, set `OMARG_TEST_DUPLEX=1`. To run the external plugin integration test, set `OMARG_TEST_VSTI` and `OMARG_TEST_VSTFX` to compatible local VST3 bundle paths.
+Run `python -m unittest discover -s tests -v`. GUI tests use the Qt offscreen platform. For a duplex loopback device, set `OMARG_TEST_DUPLEX=1`. Set `OMARG_TEST_VSTI` and `OMARG_TEST_VSTFX` for VST3 fixtures, `OMARG_TEST_LEGACY_VSTI` and `OMARG_TEST_LEGACY_VSTFX` for VST2 fixtures, or `OMARG_TEST_AU_VSTI` and `OMARG_TEST_AU_VSTFX` for installed macOS Audio Units. GitHub Actions prepares fixed DPF VST2 and Audio Unit fixtures automatically.
 
 For a local native package, install PyInstaller alongside the Studio and run `python packaging/build.py`. The packager launches the resulting application headlessly and verifies that it produces a non-silent stereo WAV at 48 kHz.

@@ -27,6 +27,7 @@ def main():
             "LICENSE",
             "pyproject.toml",
             "docs/desktop.md",
+            "docs/connections.md",
             "docs/studio.png",
         ):
             archive.write(ROOT / name, name)
