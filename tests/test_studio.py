@@ -1,0 +1,193 @@
+from fractions import Fraction as F
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+import soundfile as sf
+
+from omarg.audio import Renderer, export_audio
+from omarg.clock import Clock, Marker
+from omarg.demo import night_transit
+from omarg.midi import export_midi, import_midi
+from omarg.project import Project, Region, Note, blank
+from omarg.recording import RecordingPlan
+from omarg.transport import Performance, write_range
+
+
+class TimingTests(unittest.TestCase):
+    def test_ramps_independent_pulse_and_irrational_meters(self):
+        clock = Clock(
+            [
+                Marker(F(0), 140, 7, 8, F(1), True, [2, 2, 3]),
+                Marker(F(7), 150, 12, 7, F(4, 7), True),
+                Marker(F(97, 7), 160, 42, 23, F(4, 23)),
+                Marker(F(25), 160, 17, 13, F(4, 13)),
+            ]
+        )
+        for position in [
+            F(-7, 2),
+            F(0),
+            F(2, 23),
+            F(21, 4),
+            F(7),
+            F(80, 7),
+            F(97, 7),
+            F(25),
+            F(71, 2),
+        ]:
+            self.assertLess(
+                abs(float(clock.position(clock.time(position)) - position)), 1e-7
+            )
+        self.assertEqual(clock.measure(F(7))[0], 3)
+        self.assertEqual(clock.boundary(F(6), "Bar"), 7)
+        self.assertEqual(clock.boundary(F(9), "Beat"), F(65, 7))
+
+    def test_tempo_marker_does_not_restart_measure(self):
+        clock = Clock([Marker(), Marker(F(2), 150)])
+        self.assertEqual(clock.measure(F(3))[:3], (1, F(0), F(3)))
+        self.assertEqual(clock.boundary(F(3), "Bar"), 4)
+
+
+class SessionTests(unittest.TestCase):
+    def test_link_variation_portability_and_versioned_listening(self):
+        p = night_transit()
+        t = p.tracks[0]
+        r = t.regions[0]
+        orig = p.snapshot()
+        p.comments.append({"at": "3/2", "revision": orig, "text": "Keep pickup"})
+        linked = p.duplicate_region(t, r, F(64))
+        variation = p.duplicate_region(t, r, F(72), True)
+        p.patterns[linked.pattern].notes[0].pitch = 42
+        self.assertNotEqual(p.patterns[variation.pattern].notes[0].pitch, 42)
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "Night Transit.omarg"
+            p.save(file)
+            q = Project.open(file)
+        self.assertEqual(q.manifest(), p.manifest())
+        self.assertEqual(q.assets, p.assets)
+        earlier = Project.from_manifest(q.revisions[orig], q.assets)
+        self.assertNotEqual(earlier.patterns[r.pattern].notes[0].pitch, 42)
+
+    def test_nondestructive_write_range_preserves_outside_phase(self):
+        p = blank()
+        t = p.tracks[0]
+        k = p.pattern("loop", F(7, 2))
+        r = Region(k.id, F(2), F(12), F(1, 2))
+        t.regions = [r]
+        write_range(t, F(4), F(9))
+        self.assertEqual(
+            [(x.at, x.length, x.offset) for x in t.regions],
+            [(2, 2, F(1, 2)), (9, 5, F(15, 2))],
+        )
+
+    def test_quantized_scene_capture_linkage_and_phase(self):
+        p = night_transit()
+        t = p.tracks[0]
+        per = Performance(p)
+        first, second = p.scenes[:2]
+        per.queue({t.id: first.slots[t.id]}, F(3, 2), "Bar")
+        per.commit(F(3), "bad")
+        self.assertFalse(per.active)
+        per.commit(F(4), True)
+        t.launch_mode = "Carry phase"
+        per.queue({t.id: second.slots[t.id]}, F(11, 2), "Beat")
+        per.commit(F(6), True)
+        self.assertEqual(per.active[t.id][2], 2)
+        per.finish(F(9), True)
+        self.assertIn((6, 3, 2), [(r.at, r.length, r.offset) for r in t.regions])
+
+    def test_loop_passes_and_count_in_preserve_performance_timing(self):
+        clock = Clock([Marker(bpm=120)])
+        plan = RecordingPlan(clock, F(0), (F(2), F(6)), "Loop takes", 1)
+        passes = list(plan.passes(6.4))
+        self.assertEqual([p.number for p in passes], [1, 2, 3])
+        self.assertEqual(passes[1].at, 2)
+        note = plan.notes(passes[1], [(4.03125, 4.25, 48, 0.82)])[0]
+        self.assertEqual(note.at, F(1, 16))
+        self.assertEqual(note.length, F(7, 16))
+        self.assertEqual(note.velocity, 0.82)
+
+
+class AudioTests(unittest.TestCase):
+    def test_block_size_invariance_and_nonzero_audio(self):
+        p = night_transit()
+
+        def run(size):
+            engine = Renderer(p, 24000)
+            return np.concatenate(
+                [engine.block(i, min(size, 9000 - i)) for i in range(0, 9000, size)]
+            )
+
+        a, b = run(127), run(2048)
+        self.assertGreater(abs(a).max(), 0.1)
+        np.testing.assert_allclose(a, b, atol=2e-6)
+
+    def test_file_delivery_and_range_tail(self):
+        p = blank()
+        t = p.tracks[0]
+        k = p.pattern("Late entry", 4, [Note(F(0), F(1), 69, 0.8)])
+        t.regions.append(Region(k.id, F(4), F(4)))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "range.wav"
+            export_audio(p, path, rate=24000, start=0, end=4, tail=0.8)
+            data, rate = sf.read(path)
+            self.assertEqual(rate, 24000)
+            self.assertEqual(data.shape, (round((p.clock.time(4) + 0.8) * rate), 2))
+            self.assertEqual(abs(data).max(), 0.0)
+            export_audio(p, path, rate=44100, start=4, end=8, tail=0)
+            self.assertGreater(abs(sf.read(path)[0]).max(), 0.05)
+            self.assertEqual(sf.info(path).subtype, "PCM_24")
+
+    def test_audio_split_with_fractional_source_offset(self):
+        p = blank()
+        p.conductor[0].bpm = 120
+        t = p.tracks[0]
+        sr = 12000
+        data = np.sin(np.arange(sr) * 2 * np.pi * 330 / sr).astype(np.float32) * 0.4
+        key = p.add_audio(data, sr)
+        pat = p.pattern("Tone", 2, asset=key)
+        r = Region(pat.id, F(0), F(2), F(1, 7))
+        t.regions = [r]
+        a = Renderer(p, sr).block(0, sr)
+        p.split(t, r, F(7, 6))
+        b = Renderer(p, sr).block(0, sr)
+        np.testing.assert_allclose(a, b, atol=3e-6)
+
+    def test_gain_automation_bus_and_solo(self):
+        p = night_transit()
+        t = p.tracks[0]
+        t.group = "Drum bus"
+        p.groups[t.group] = {"gain": 0.0, "fx": []}
+        t.solo = True
+        t.send = 0
+        a = Renderer(p).block(0, 2048)
+        self.assertEqual(abs(a).max(), 0.0)
+        p.groups[t.group]["gain"] = 1.0
+        self.assertGreater(np.abs(Renderer(p).block(0, 2048)).max(), 0.1)
+        t.automation = [("0", 0.0)]
+        self.assertEqual(abs(Renderer(p).block(0, 2048)).max(), 0.0)
+
+    def test_missing_plugin_preserves_its_state(self):
+        p = blank()
+        p.tracks[0].instrument = {"path": "/missing.vst3", "state": "YQ=="}
+        r = Renderer(p)
+        self.assertTrue(r.warnings)
+        self.assertEqual(p.tracks[0].instrument["state"], "YQ==")
+
+    def test_midi_round_trip(self):
+        p = blank()
+        t = p.tracks[0]
+        k = p.pattern("phrase", 4, [Note(F(1, 3), F(2, 3), 67, 0.75)])
+        t.regions.append(Region(k.id, F(0), F(4)))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "song.mid"
+            export_midi(p, path)
+            q = blank()
+            new = import_midi(q, path)
+        n = q.patterns[new[0].regions[0].pattern].notes[0]
+        self.assertEqual((n.at, n.length, n.pitch), (F(1, 3), F(2, 3), 67))
+
+
+if __name__ == "__main__":
+    unittest.main()

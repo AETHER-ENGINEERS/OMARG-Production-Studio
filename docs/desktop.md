@@ -1,0 +1,53 @@
+# Using OMARG Studio
+
+The native application opens Night Transit, a 16-bar demo in D minor at 112 BPM. Its drums and pitched parts are editable MIDI. The last track contains original sampled audio. Choose **New session** from the menu beside the OMARG wordmark to start empty.
+
+## From a pattern to a master
+
+1. Press **Space** to hear the arrangement. Click a drum clip to edit its steps. Click **Piano roll** to edit pitched notes. Double-click an empty cell to add a note, drag it to change its time or pitch, and drag its right edge to change its duration.
+2. Double-click an empty lane to create a clip. Drag either edge to trim. Right-click a clip to split, duplicate, create an independent variation, edit its cycle, map it into a scene, or set fades and transposition. Overlapping regions mix together. Set complementary fades for a crossfade.
+3. Open **Clip launcher**. Choose beat, bar, phrase, or immediate launch. Launch a cell or a scene row. Keys **1–8** launch scenes. **Ctrl+1–8** launch slots on the selected track. In this workspace, MIDI channel 16 notes 36–43 trigger the first eight scenes. **Capture performance** writes the launches into the arrangement when playback stops.
+4. Use **Mix console** to set gain, pan, mute, solo, sends, gain automation, and inserts. **Route** assigns a group, sets a pre-fader reverb send, or selects a track to drive ducking. A track freeze creates a separate audio track and retains the source.
+5. Choose **Export** for a stereo WAV or track stems. Set the range, tail, sample rate, bit depth, and master-chain inclusion. Stems go into a new directory for each delivery. **Export MIDI** is in the Studio menu.
+
+## Record a performance
+
+Use **Audio and MIDI settings** to select an output, input, MIDI port, buffer size, and rate. Arm tracks with **R** in their headers. The large transport record button starts capture. Use **Play keys** to perform a MIDI part using the computer keyboard. A physical controller can play multiple armed instrument tracks.
+
+Under **Recording setup**, choose overdub, punch range, or loop takes. Set the range under **Sections and loop range**. Loop recording retains each pass in **Takes & notes**. The first pass is placed in the arrangement and can also populate a launcher scene. Audio tracks can select individual channels on the active input device. The monitor option mixes input into the output at matching device rates.
+
+## Time, instruments, and effects
+
+Conductor positions, note lengths, clip offsets, and cycles accept fractions of a quarter note. The meter numerator and denominator are stored independently, so entering `12/7` preserves the requested meter. The BPM unit is a fraction of a whole note. A marker can ramp linearly in BPM over musical time to the next marker. Set accent groups for the metronome, and select restart, carry phase, or finish-cycle behavior in track settings.
+
+Factory patches include drums, bass, keys, pluck, lead, and pad voices. Track settings expose attack and release. **Load multisample / sample** maps an audio file to a root pitch, key range, and velocity range. **Slice audio to sampler** builds playable keys from equal subdivisions of the selected region.
+
+Open **VST3 browser** to select an installed instrument or effect for the selected track. File and directory bundle selectors are both available. Scanning and hosting use child processes. Project data preserves plugin paths, component names, state, and parameter curves. Select a plugin locally before a project can instantiate it on that computer. Missing instruments remain silent and keep their saved state. A saved frozen track remains playable. Static and automated parameters are available through the browser or insert menu.
+
+## Listen, revise, and recover
+
+**Ctrl+Enter** captures the listening position and arrangement revision when pressed. Playback continues while the note is written. In **Takes & notes**, **Original** opens the pinned version with lead-in and **Current** opens the current mix at the same musical cue. Candidate A/B buttons use the same cue. Accept an entire candidate or comp a subrange into its destination.
+
+A saved `.omarg` is a portable archive containing its session, audio, candidates, and referenced listening snapshots. Save uses atomic replacement. Changes also create an application-local recovery copy. After an interrupted session, choose **Recover session** in the Studio menu. Undo and redo cover edits within the current session.
+
+## Optional models and workers
+
+**AI workers → Connect ACE-Step worker** queries a running ACE-Step 1.5 API for its models. Generate a full-take candidate from lyrics and direction, or use a model supporting repaint to revise a selected clip. The repaint dialog shows the destination, write bounds, worker address, and context range. Only the selected track's rendered context is uploaded. Accepted revisions preserve the surrounding arrangement and original source. Project jobs keep their worker ID and can be checked after reopening. Model weights and a worker server are separate installations.
+
+The worker controls also support loading or disabling a compatible style adapter, setting its strength, and starting LoRA or LoKr training on a prepared tensor dataset on that worker. Select a local Demucs executable to separate a region into aligned stem candidates. Its initial model download is managed by Demucs.
+
+## Engineering status
+
+| Area | Implemented in this build | Remaining acceptance work |
+| --- | --- | --- |
+| Playback and recording | Shared arrangement and export renderer, quantized scene capture, count-in, punch, alternate passes, MIDI and multichannel input selection | Physical-interface latency and dropout measurements, simultaneous independent devices, sustained large-session testing |
+| Editing and instruments | Linked MIDI and audio patterns, note and step editors, non-destructive fades and trims, region transpose, sample layers, slicing and take comping | Articulation editing, transient-aware slicing, graphical automation and broader factory sound design |
+| Plugins and mixing | Isolated VST3 instruments and stereo effects, state recall, parameter automation, freeze, group buses, reverb send and track-triggered ducking | Multi-output VSTi routing, native plugin sidechain buses, comprehensive delay compensation validation and editable master inserts |
+| AI and listening | ACE-Step job submission and recovery, bounded repaint, adapter controls, local Demucs integration and revision-pinned listening | Real-model end-to-end qualification, dataset preparation UI, coordinated multi-track revisions and collaborator permissions |
+| Desktop delivery | Qt desktop UI, portable sessions, source installation and a three-platform packaging workflow | Signed installers, hardware and accessibility qualification, workload comparisons with commercial DAWs |
+
+## Verification
+
+Run `python -m unittest discover -s tests -v`. GUI tests use the Qt offscreen platform. For a duplex loopback device, set `OMARG_TEST_DUPLEX=1`. To run the external plugin integration test, set `OMARG_TEST_VSTI` and `OMARG_TEST_VSTFX` to compatible local VST3 bundle paths.
+
+For a local native package, install PyInstaller alongside the Studio and run `python packaging/build.py`. The packager launches the resulting application headlessly and verifies that it produces a non-silent stereo WAV at 48 kHz.

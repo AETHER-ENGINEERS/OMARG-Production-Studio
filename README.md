@@ -6,6 +6,23 @@ Every artist gets the complete Studio. There are no subscriptions, premium tiers
 
 A DAW license and a collection of good instruments and effects can put the starting cost in the hundreds before an artist records a note. OMARG Studio makes the complete workstation and a capable factory collection freely available under the repository’s license. The goal is to set a higher standard for the instrument itself and remove the price of admission.
 
+## Run the desktop development build
+
+The Studio opens **Night Transit**, an editable 16-bar production with six tracks. Press Space to play, change a highlighted step in the channel rack, then choose **Export** to render the result. The sections below describe the product target. The desktop guide lists the working paths and remaining engineering work in this build.
+
+![Night Transit open in the OMARG native arrangement and channel rack](docs/studio.png)
+
+Use Python 3.12 in a virtual environment. From the repository checkout, run:
+
+```sh
+python -m pip install .
+python -m omarg
+```
+
+The **Desktop studio** GitHub Actions workflow builds platform archives for Windows x64, Apple Silicon macOS, and Linux x64. Each job launches its packaged executable and checks a stereo render before uploading its archive. Open a successful run and download the artifact for your platform.
+
+[Desktop guide and acceptance status](docs/desktop.md)
+
 ## One project, three ways to make music
 
 **Build on the grid.** Program drums in the channel rack, write polyphonic parts in the piano roll, sketch sections in the clip launcher, and develop the song in a multitrack arrangement. Reuse a clip across sections with linked edits, or create independent variations. Edit pitch, velocity, duration, articulation, and timing. Audio regions support nondestructive trim, split, fades, crossfades, stretch, pitch shift, and comping.
