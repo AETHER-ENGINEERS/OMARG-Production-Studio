@@ -91,9 +91,30 @@ class TimeInfo(C.Structure):
 def binary(path):
     path = Path(path)
     if path.is_dir():
-        with (path / "Contents" / "Info.plist").open("rb") as stream:
-            name = plistlib.load(stream)["CFBundleExecutable"]
-        return path / "Contents" / "MacOS" / Path(name).name
+        contents = path / "Contents"
+        macos = contents / "MacOS"
+        info = contents / "Info.plist"
+        if info.is_file():
+            with info.open("rb") as stream:
+                name = plistlib.load(stream).get("CFBundleExecutable")
+            if name:
+                candidate = macos / Path(name).name
+                if candidate.is_file():
+                    return candidate
+        # A number of otherwise valid, older VST2 bundles (including DPF's
+        # universal fixtures) omit Info.plist. Prefer the conventional bundle
+        # name, then accept a single unambiguous binary.
+        conventional = macos / path.stem
+        if conventional.is_file():
+            return conventional
+        candidates = (
+            sorted(candidate for candidate in macos.iterdir() if candidate.is_file())
+            if macos.is_dir()
+            else []
+        )
+        if len(candidates) == 1:
+            return candidates[0]
+        raise ValueError("The VST2 bundle has no unambiguous executable.")
     return path
 
 

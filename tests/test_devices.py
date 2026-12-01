@@ -1,6 +1,7 @@
 """Opt-in audio-device and native-plugin integration checks."""
 
 import os
+import tempfile
 import time
 import unittest
 from fractions import Fraction as F
@@ -13,11 +14,20 @@ from mido import Message
 
 from omarg.app import Window
 from omarg.audio import Renderer
+from omarg.legacy_vst import binary
 from omarg.plugins import Plugin
 from omarg.project import blank, Note, Region, Track
 
 
 class DeviceTests(unittest.TestCase):
+    def test_legacy_bundle_without_info_plist_uses_named_binary(self):
+        with tempfile.TemporaryDirectory() as root:
+            bundle = Path(root) / "Kars.vst"
+            executable = bundle / "Contents" / "MacOS" / "Kars"
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b"fixture")
+            self.assertEqual(binary(bundle), executable)
+
     @unittest.skipUnless(
         os.getenv("OMARG_TEST_DUPLEX"), "Requires a virtual loopback input and output"
     )
