@@ -1599,13 +1599,35 @@ class Window(QMainWindow):
         if record and not armed:
             if self.page != 1:
                 raise ValueError("Arm an audio or instrument track using its R button.")
+        microphone = record and any(t.voice == "Audio" for t in armed)
+        if microphone and sys.platform == "darwin":
+            from PySide6.QtCore import QMicrophonePermission
+
+            app = QApplication.instance()
+            permission = QMicrophonePermission()
+            status = app.checkPermission(permission)
+            if status == Qt.PermissionStatus.Undetermined:
+                session = self.project
+
+                def resume(*_):
+                    if self.project is session and not tr.playing:
+                        self.run(lambda: self.play(True))
+
+                app.requestPermission(permission, self, resume)
+                self.on_tick()
+                return
+            if status == Qt.PermissionStatus.Denied:
+                self.on_tick()
+                raise ValueError(
+                    "Allow OMARG Studio microphone access in System Settings → Privacy & Security → Microphone."
+                )
         if record:
             self.remember()
             self.record_revision = self.project.snapshot()
             self.recorded = {}
             self.held = {}
         try:
-            tr.start(record, record and any(t.voice == "Audio" for t in armed))
+            tr.start(record, microphone)
         finally:
             self.on_tick()
         self.info(

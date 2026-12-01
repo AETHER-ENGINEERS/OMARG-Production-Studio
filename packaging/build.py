@@ -1,6 +1,8 @@
 """Build a native, relocatable desktop folder and its GitHub Actions artifact."""
 
 import os
+from importlib import metadata
+import plistlib
 from pathlib import Path
 import platform
 import subprocess
@@ -15,6 +17,44 @@ def main():
     target = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "dist"
     build = target / "_build"
     build.mkdir(parents=True, exist_ok=True)
+    source = build / "OMARG-source.zip"
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+        for folder in ("omarg", "tests", "packaging"):
+            for path in sorted((ROOT / folder).glob("*.py")):
+                archive.write(path, path.relative_to(ROOT))
+        for name in (
+            "README.md",
+            "LICENSE",
+            "pyproject.toml",
+            "docs/desktop.md",
+            "docs/studio.png",
+        ):
+            archive.write(ROOT / name, name)
+        for package in (
+            "PySide6-Essentials",
+            "PySide6-Addons",
+            "shiboken6",
+            "pedalboard",
+            "numpy",
+            "soundfile",
+            "python-rtmidi",
+            "mido",
+        ):
+            dist = metadata.distribution(package)
+            for path in dist.files or ():
+                if any(
+                    word in path.name.lower()
+                    for word in ("license", "copying", "notice")
+                ):
+                    file = dist.locate_file(path)
+                    if file.is_file():
+                        archive.write(
+                            file,
+                            "third-party/"
+                            + package
+                            + "/"
+                            + str(path).replace("../", ""),
+                        )
     args = [
         sys.executable,
         "-m",
@@ -40,6 +80,8 @@ def main():
         "pedalboard",
         "--add-data",
         str(ROOT / "LICENSE") + os.pathsep + ".",
+        "--add-data",
+        str(source) + os.pathsep + ".",
         "--exclude-module",
         "scipy",
         "--exclude-module",
@@ -56,6 +98,17 @@ def main():
     name = "OMARG Studio"
     artifact = target / (name + ".app" if sys.platform == "darwin" else name)
     if sys.platform == "darwin":
+        plist = artifact / "Contents" / "Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        info["CFBundleIdentifier"] = "org.aetherengineers.omargstudio"
+        info["NSMicrophoneUsageDescription"] = (
+            "Record audio into the tracks you arm in OMARG Studio."
+        )
+        plist.write_bytes(plistlib.dumps(info))
+        subprocess.run(
+            ["codesign", "--force", "--sign", "-", "--timestamp=none", str(artifact)],
+            check=True,
+        )
         exe = artifact / "Contents" / "MacOS" / name
     else:
         exe = artifact / (name + ".exe" if os.name == "nt" else name)
