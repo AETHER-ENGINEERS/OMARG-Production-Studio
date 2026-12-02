@@ -102,6 +102,18 @@ class Event:
     region: object
 
 
+def limit_polyphony(events, voices):
+    """Cut the oldest built-in voice when a new onset exceeds the track limit."""
+    active = []
+    for event in sorted(events, key=lambda item: (item.onset, item.pitch, item.end)):
+        active = [item for item in active if item.end > event.onset]
+        if len(active) >= max(1, int(voices)):
+            victim = min(active, key=lambda item: (item.onset, item.pitch))
+            victim.end = min(victim.end, event.onset)
+            active.remove(victim)
+        active.append(event)
+
+
 class Lane:
     def __init__(self, project, track, rate, trusted, assets, warnings):
         self.track, self.rate, self.clock, self.assets = (
@@ -125,6 +137,8 @@ class Lane:
         self.errors = warnings
         for spec in ([track.instrument] if track.instrument else []) + track.fx:
             try:
+                if not spec.get("enabled", True):
+                    continue
                 if spec.get("path"):
                     plugin = open_plugin(spec, trusted)
                     self.latency += max(
@@ -199,6 +213,8 @@ class Lane:
                     )
                 origin += p.length
         self.events.sort(key=lambda e: e.start)
+        if not track.instrument:
+            limit_polyphony(self.events, track.polyphony)
         self.starts = [e.start for e in self.events]
         self.longest = max((e.end - e.start for e in self.events), default=0)
         self.messages.sort(key=lambda m: (m[0], m[1][0]))
@@ -311,7 +327,11 @@ class Lane:
             )
             count = min(size, data.shape[-1])
             out[:, :count] += data[:, :count]
-        elif not self.track.instrument and self.track.voice != "Audio":
+        elif (
+            not self.track.instrument
+            and self.track.instrument_enabled
+            and self.track.voice != "Audio"
+        ):
             for e in self.events[
                 bisect_left(self.starts, start - self.longest) : bisect_left(
                     self.starts, end

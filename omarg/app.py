@@ -433,6 +433,7 @@ class Window(QMainWindow):
                 ("Piano roll", "piano"),
                 ("Inspector", "settings"),
                 ("Automation", "automation"),
+                ("Track rack", "rack"),
             ]
         ):
             b = self.btn(name, ico, lambda k=i: self.show_editor(k))
@@ -488,6 +489,16 @@ class Window(QMainWindow):
         self.automation = Automation(self)
         automation_layout.addWidget(self.automation, 1)
         self.edit_stack.addWidget(automation_page)
+        rack_page = QWidget()
+        rack_root = layout(QVBoxLayout, rack_page)
+        rack_scroll = QScrollArea()
+        rack_scroll.setWidgetResizable(True)
+        rack_root.addWidget(rack_scroll)
+        rack_inner = QWidget()
+        rack_inner.setObjectName("surface")
+        rack_scroll.setWidget(rack_inner)
+        self.track_rack_lay = layout(QVBoxLayout, rack_inner, (14, 10, 14, 10), 7)
+        self.edit_stack.addWidget(rack_page)
         self.splitter.setSizes([440, 210])
         self.launch_page, self.launch_lay = self.page_shell(
             "Clip launcher", self.add_scene, "Scene"
@@ -653,6 +664,8 @@ class Window(QMainWindow):
             self.draw_inspector()
         if self.editor == 3:
             self.refresh_automation_targets()
+        if self.editor == 4:
+            self.draw_track_rack()
         if whole and self.page == 1:
             self.draw_launcher()
         if whole and self.page == 2:
@@ -715,6 +728,8 @@ class Window(QMainWindow):
             self.draw_inspector()
         if i == 3:
             self.refresh_automation_targets()
+        if i == 4:
+            self.draw_track_rack()
 
     def open_editor(self):
         self.show_editor(2 if self.pattern and self.pattern.asset else 1)
@@ -1276,6 +1291,7 @@ class Window(QMainWindow):
                 ("Voice", chosen(list(VOICES) + ["Audio"], t.voice)),
                 ("Attack (s)", (t.attack, 0.001, 5.0, 0.01)),
                 ("Release (s)", (t.release, 0.006, 8.0, 0.05)),
+                ("Built-in polyphony", (t.polyphony, 1, 128, 1)),
                 (
                     "Launch transition",
                     chosen(["Restart", "Carry phase", "Finish cycle"], t.launch_mode),
@@ -1289,6 +1305,7 @@ class Window(QMainWindow):
             t.voice = d["Voice"]
             t.attack = d["Attack (s)"]
             t.release = d["Release (s)"]
+            t.polyphony = d["Built-in polyphony"]
             t.launch_mode = d["Launch transition"]
             self.changed()
 
@@ -2274,6 +2291,19 @@ class Window(QMainWindow):
                 for lane in self.transport.engine.lanes:
                     if lane.track.armed and (lane.instrument or lane.legacy_audio):
                         lane.live_messages.append((bytes(msg.bytes()), 0.0))
+                if msg.type == "control_change" and msg.control == 64:
+                    for track in self.project.tracks:
+                        if (
+                            track.armed
+                            and track.voice != "Audio"
+                            and not track.instrument
+                            and track.instrument_enabled
+                        ):
+                            self.transport.live.pedal(
+                                (track.id, msg.channel),
+                                msg.value >= 64,
+                                self.transport.frame,
+                            )
             return
         if msg.type not in ("note_on", "note_off"):
             return
@@ -2302,11 +2332,11 @@ class Window(QMainWindow):
             )
             if not t.armed or (t.voice == "Audio" and not plug_lane):
                 continue
+            built_in = t.voice != "Audio" and not t.instrument and t.instrument_enabled
             key = t.id, msg.channel, msg.note
             if not on or key in self.held:
-                if key in tr.live:
-                    name, pitch, vel, start, _ = tr.live[key]
-                    tr.live[key] = (name, pitch, vel, start, tr.frame)
+                if built_in:
+                    tr.live.note_off(key, tr.frame)
                 if key in self.held:
                     start, vel = self.held.pop(key)
                     self.recorded.setdefault(t.id, []).append(
@@ -2315,13 +2345,15 @@ class Window(QMainWindow):
             if plug_lane:
                 plug_lane.live_messages.append((bytes(msg.bytes()), 0.0))
             if on:
-                if not plug_lane:
-                    tr.live[key] = (
+                if built_in:
+                    tr.live.note_on(
+                        key,
                         t.voice,
-                        msg.note,
                         msg.velocity / 127,
                         tr.frame,
-                        None,
+                        t.polyphony,
+                        t.attack,
+                        t.release,
                     )
                 if tr.recording:
                     self.held[key] = (stamp, msg.velocity / 127)
@@ -2709,8 +2741,113 @@ class Window(QMainWindow):
         self.changed()
 
     def select_fx(self, t):
-        self.track_id = t.id
-        self.fx_menu()
+        self.select(t, None)
+        self.show_editor(4)
+
+    def draw_track_rack(self):
+        lay = self.track_rack_lay
+        clear_layout(lay)
+        track = self.track
+        if not track:
+            lay.addWidget(label("Select a track", 12, MUTED))
+            lay.addStretch()
+            return
+        header = layout(QHBoxLayout, None, space=6)
+        lay.addLayout(header)
+        header.addWidget(label(track.name + " · serial signal path", 13, TEXT, True))
+        header.addStretch()
+        header.addWidget(self.btn("Built-in FX", None, self.add_effect))
+        header.addWidget(self.btn("Plugin", None, self.plugin_menu))
+
+        instrument = track.instrument
+        instrument_name = (
+            instrument.get("name") or Path(instrument.get("path", "")).stem
+            if instrument
+            else track.voice
+        )
+        instrument_enabled = (
+            instrument.get("enabled", True) if instrument else track.instrument_enabled
+        )
+        card = frame("panel")
+        row = layout(QHBoxLayout, card, (10, 7, 10, 7), 6)
+        row.addWidget(label("01", 9, DIM, True, True))
+        row.addWidget(label("INSTRUMENT", 9, GOLD, True, True))
+        row.addWidget(label(instrument_name, 11, TEXT, True), 1)
+        row.addWidget(
+            self.btn(
+                "Enabled" if instrument_enabled else "Bypassed",
+                None,
+                self.toggle_rack_instrument,
+            )
+        )
+        row.addWidget(
+            self.btn(
+                "Parameters",
+                None,
+                (lambda: self.plugin_params(instrument))
+                if instrument
+                else self.track_settings,
+            )
+        )
+        lay.addWidget(card)
+
+        for index, spec in enumerate(track.fx):
+            card = frame("panel")
+            row = layout(QHBoxLayout, card, (10, 7, 10, 7), 6)
+            name = spec.get("type", spec.get("name", Path(spec.get("path", "")).stem))
+            row.addWidget(label(f"{index + 2:02}", 9, DIM, True, True))
+            row.addWidget(label("INSERT", 9, MUTED, True, True))
+            row.addWidget(label(name or "Plugin", 11, TEXT, True), 1)
+            row.addWidget(
+                self.btn(
+                    "Enabled" if spec.get("enabled", True) else "Bypassed",
+                    None,
+                    lambda item=spec: self.toggle_rack_effect(item),
+                )
+            )
+            row.addWidget(
+                self.btn("↑", None, lambda i=index: self.move_rack_effect(i, -1))
+            )
+            row.addWidget(
+                self.btn("↓", None, lambda i=index: self.move_rack_effect(i, 1))
+            )
+            row.addWidget(
+                self.btn(
+                    "Edit", None, lambda item=spec: self.run(lambda: self.edit_fx(item))
+                )
+            )
+            row.addWidget(
+                self.btn("Remove", None, lambda item=spec: self.remove_fx(item))
+            )
+            lay.addWidget(card)
+        if not track.fx:
+            lay.addWidget(label("No inserts · add an effect or plugin", 11, DIM))
+        lay.addStretch()
+
+    def toggle_rack_instrument(self):
+        if not self.track:
+            return
+        self.remember()
+        if self.track.instrument:
+            spec = self.track.instrument
+            spec["enabled"] = not spec.get("enabled", True)
+        else:
+            self.track.instrument_enabled = not self.track.instrument_enabled
+        self.changed()
+
+    def toggle_rack_effect(self, spec):
+        self.remember()
+        spec["enabled"] = not spec.get("enabled", True)
+        self.changed()
+
+    def move_rack_effect(self, index, offset):
+        effects = self.track.fx
+        destination = index + offset
+        if not 0 <= destination < len(effects):
+            return
+        self.remember()
+        effects[index], effects[destination] = effects[destination], effects[index]
+        self.changed()
 
     def fx_menu(self):
         t = self.track

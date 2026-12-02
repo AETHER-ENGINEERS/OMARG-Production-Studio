@@ -88,10 +88,12 @@ class Track:
     automation: list = field(default_factory=list)
     automation_lanes: dict = field(default_factory=dict)
     instrument: dict = field(default_factory=dict)
+    instrument_enabled: bool = True
     sample: str = ""
     id: str = field(default_factory=uid)
     attack: float = 0.008
     release: float = 0.12
+    polyphony: int = 32
     launch_mode: str = "Restart"
     input_channel: int = 0
     layers: list = field(default_factory=list)
@@ -231,6 +233,8 @@ class Project:
             ):
                 raise ValueError("Invalid MIDI note.")
         for t in tracks:
+            if not 1 <= t.polyphony <= 128:
+                raise ValueError("Built-in polyphony must be between 1 and 128 voices.")
             if any(
                 r.pattern not in project.patterns
                 or r.length <= 0
