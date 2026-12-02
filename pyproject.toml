@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omarg-studio"
-version = "0.0.1a1"
+version = "0.0.1.dev1"
 description = "OMARG native music production studio"
 readme = "README.md"
 license = {file = "LICENSE"}

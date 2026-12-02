@@ -16,9 +16,9 @@ Pass a saved session as the positional argument and authorize any plugin paths w
 
 The native-core extraction begins when any supported reference machine cannot meet the release workload without increasing its buffer, or when GIL/process-copy overhead prevents stable live input. The first native boundary will own the audio callback, graph scheduling, buffer reuse, latency accounting, and inter-process plugin transport. Rust or C++ may implement it; the ABI and measured behavior decide, not language fashion.
 
-## Preview builds and the v0.0.1 release gates
+## Dev-test builds and the v0.0.1 release gates
 
-Team preview builds may be published as GitHub pre-releases before hardware qualification so collaborators can review the visual language, workflows, plugin discovery, controller mapping and model connections. Their tag and in-app badge must identify them as previews, and their release notes must list the remaining qualification work.
+Team dev-test builds may be published before hardware qualification so collaborators can review the visual language, workflows, plugin discovery, controller mapping and model connections. GitHub marks them as pre-releases only so they cannot replace a stable `Latest` release. Their tag and in-app badge identify them as development tests, and their release notes list the remaining qualification work.
 
 Promotion to `v0.0.1` happens only after these checks are recorded on Windows x64, Apple Silicon macOS, Intel macOS, and Linux x64:
 
