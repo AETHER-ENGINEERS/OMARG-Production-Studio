@@ -12,7 +12,7 @@ The native application opens Night Transit, a 16-bar demo in D minor at 112 BPM.
 
 ## Record a performance
 
-Use **Audio and MIDI settings** to select an output, input, MIDI port, buffer size, and rate. Arm tracks with **R** in their headers. The large transport record button starts capture. Use **Play keys** to perform a MIDI part using the computer keyboard. A physical controller can play multiple armed instrument tracks.
+Use **Audio and MIDI settings** to select an output, input, MIDI port, buffer size, and rate. The MIDI input reconnects on the next launch when it is available. Open **MIDI control surfaces** to learn transport buttons, scene or slot pads, track selection and switches, absolute faders, or relative encoders. Profiles are stored per input device and can be imported or exported as JSON. Live CC, pitch wheel, channel pressure, poly pressure, and program changes reach armed plugin instruments and MIDI-aware legacy effects when they are not consumed by a learned Studio control. Arm tracks with **R** in their headers. The large transport record button starts capture. Use **Play keys** to perform a MIDI part using the computer keyboard. A physical controller can play multiple armed instrument tracks.
 
 Under **Recording setup**, choose overdub, punch range, or loop takes. Set the range under **Sections and loop range**. Loop recording retains each pass in **Takes & notes**. The first pass is placed in the arrangement and can also populate a launcher scene. Audio tracks can select individual channels on the active input device. The monitor option mixes input into the output at matching device rates.
 
@@ -42,14 +42,16 @@ The worker controls also support loading or disabling a compatible style adapter
 
 | Area | Implemented in this build | Remaining acceptance work |
 | --- | --- | --- |
-| Playback and recording | Shared arrangement and export renderer, quantized scene capture, count-in, punch, alternate passes, MIDI and multichannel input selection | Physical-interface latency and dropout measurements, simultaneous independent devices, sustained large-session testing |
+| Playback and recording | Shared arrangement and export renderer, quantized scene capture, count-in, punch, alternate passes, MIDI and multichannel input selection, persistent learned control-surface profiles | Physical-interface latency and dropout measurements, simultaneous independent devices, recorded MIDI expression lanes and sustained large-session testing |
 | Editing and instruments | Linked MIDI and audio patterns, note and step editors, non-destructive fades and trims, region transpose, sample layers, slicing and take comping | Articulation editing, transient-aware slicing, graphical automation and broader factory sound design |
 | Plugins and mixing | Isolated VST2/VST3 instruments and stereo effects, macOS Audio Units, state recall, parameter automation, freeze, group buses, reverb send and track-triggered ducking | Multi-output VSTi routing, native plugin sidechain buses, comprehensive delay compensation validation and editable master inserts |
 | AI and listening | ACE-Step job submission and recovery, bounded repaint, adapter controls, MusicGen and Piper LAN worker, compatible music, voice and lyrics connections, local Demucs integration and revision-pinned listening | Large-model and cross-platform qualification, durable jobs for the MusicGen worker, reference-melody conditioning, dataset preparation UI, coordinated multi-track revisions and collaborator permissions |
-| Desktop delivery | Qt desktop UI, portable sessions, source installation and four native build targets | Signed installers, hardware and accessibility qualification, workload comparisons with commercial DAWs |
+| Desktop delivery | Qt desktop UI, portable sessions, source installation, deadline probe and four native build targets | Native audio-callback extraction where measurements require it, signed installers, hardware and accessibility qualification, workload comparisons with commercial DAWs |
 
 ## Verification
 
-Run `python -m unittest discover -s tests -v`. GUI tests use the Qt offscreen platform. For a duplex loopback device, set `OMARG_TEST_DUPLEX=1`. Set `OMARG_TEST_VSTI` and `OMARG_TEST_VSTFX` for VST3 fixtures, `OMARG_TEST_LEGACY_VSTI` and `OMARG_TEST_LEGACY_VSTFX` for VST2 fixtures, or `OMARG_TEST_AU_VSTI` and `OMARG_TEST_AU_VSTFX` for installed macOS Audio Units. GitHub Actions prepares fixed DPF VST2 and Audio Unit fixtures automatically.
+Run `python -m unittest discover -s tests -v`. GUI tests use the Qt offscreen platform. For a duplex loopback device, set `OMARG_TEST_DUPLEX=1`. Set `OMARG_TEST_VSTI` and `OMARG_TEST_VSTFX` for VST3 fixtures, `OMARG_TEST_LEGACY_VSTI` and `OMARG_TEST_LEGACY_VSTFX` for VST2 fixtures, or `OMARG_TEST_AU_VSTI` and `OMARG_TEST_AU_VSTFX` for installed macOS Audio Units. GitHub Actions prepares fixed DPF VST2 fixtures automatically; Audio Unit integration runs when native AU fixtures are supplied.
+
+Run `omarg-realtime-probe --rate 48000 --block 128 --seconds 30 --max-deadline-misses 0` for a JSON timing report and a failing exit code when the deadline is missed. This offline probe is intentionally paired with physical-interface tests before release. See [runtime architecture and v0.0.1 gates](architecture.md).
 
 For a local native package, install PyInstaller alongside the Studio and run `python packaging/build.py`. The packager launches the resulting application headlessly and verifies that it produces a non-silent stereo WAV at 48 kHz.

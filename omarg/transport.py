@@ -1,17 +1,20 @@
 """Sample-clock transport and quantized live performance."""
 
 import copy
+import gc
 import math
 import os
 import sys
-from pathlib import Path
 from fractions import Fraction
+from pathlib import Path
+
 import numpy as np
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QAudioSource, QMediaDevices
+
 from .audio import Renderer, voice
-from .project import Region
 from .clock import beat
+from .project import Region
 from .recording import RecordingPlan
 
 
@@ -176,6 +179,7 @@ class Transport(QObject):
         self.rendered_frames = 0
         self.monitor_queue = bytearray()
         self.capture_end = 0.0
+        self.gc_was_enabled = False
 
     @property
     def position(self):
@@ -250,6 +254,10 @@ class Transport(QObject):
             except Exception:
                 self.close_devices()
                 raise
+        self.gc_was_enabled = gc.isenabled()
+        if self.gc_was_enabled:
+            gc.collect()
+            gc.disable()
         self.playing, self.recording = True, record
         self.pending = b""
         self.timer.start(max(1, min(6, round(self.buffer / self.rate * 250))))
@@ -313,6 +321,9 @@ class Transport(QObject):
         self.performance.finish(heard, self.recording)
         self.frame = round(self.clock.time(heard) * self.rate)
         self.playing = False
+        if self.gc_was_enabled:
+            gc.enable()
+            self.gc_was_enabled = False
         self.live.clear()
         self.finished.emit()
         self.recording = False

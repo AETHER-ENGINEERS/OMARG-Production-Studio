@@ -1,8 +1,5 @@
 """Native desktop entry point."""
 
-from concurrent.futures import ThreadPoolExecutor
-from fractions import Fraction as F
-from pathlib import Path
 import io
 import json
 import math
@@ -10,10 +7,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction as F
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import Qt, QSettings, QTimer, QStandardPaths, Signal
+from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import (
@@ -36,6 +36,26 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .audio import FX, export_audio, open_plugin
+from .clock import Clock, Marker, beat
+from .controllers import (
+    CONTROLS,
+    LABELS,
+    MODES,
+    apply_continuous,
+    export_profile,
+    import_profile,
+    load_profiles,
+    source_for,
+)
+from .controllers import (
+    dispatch as dispatch_control,
+)
+from .demo import night_transit
+from .dialogs import ask, chosen
+from .midi import export_midi, import_midi
+from .project import COLORS, VOICES, Note, Project, Region, Scene, Track, blank, uid
 from .theme import (
     BG,
     DIM,
@@ -50,15 +70,9 @@ from .theme import (
     icon,
     label,
 )
-from .clock import Marker, Clock, beat
-from .project import Project, Region, Scene, Track, Note, VOICES, COLORS, blank, uid
-from .demo import night_transit
-from .audio import FX, export_audio, open_plugin
 from .transport import Transport, write_range
-from .views import Arrange, Steps, Piano, snap
-from .dialogs import ask, chosen
+from .views import Arrange, Piano, Steps, snap
 from .workers import Worker
-from .midi import import_midi, export_midi
 
 
 def layout(cls, widget=None, margins=(0, 0, 0, 0), space=0):
@@ -104,6 +118,13 @@ class Window(QMainWindow):
         super().__init__()
         self.project = project or night_transit()
         self.settings = QSettings("AETHER-ENGINEERS", "OMARG Studio")
+        self.controller_profiles = load_profiles(
+            self.settings.value("controllerProfiles", "")
+        )
+        self.controller_state = {}
+        self.controller_last_edit = {}
+        self.midi_learn = None
+        self.midi_port_name = ""
         self.provider_secrets = {}
         self.model_window = None
         self.trusted = set(self.settings.value("trustedVST", [], type=list))
@@ -153,6 +174,7 @@ class Window(QMainWindow):
         self.build()
         self.bind()
         self.refresh()
+        QTimer.singleShot(0, self.restore_midi_input)
         self.setStatusTip("Ready")
 
     @property
@@ -712,6 +734,7 @@ class Window(QMainWindow):
             ("Sections and loop range…", self.range_dialog),
             ("Recording setup…", self.recording_setup),
             ("Audio and MIDI settings…", self.devices),
+            ("MIDI control surfaces…", self.controller_menu),
             ("Plugin browser…", self.plugin_menu),
             ("Edit shortcuts…", self.edit_shortcuts),
             ("Open Night Transit demo", lambda: self.new(True)),
@@ -1838,6 +1861,7 @@ class Window(QMainWindow):
                     velocity=102 if on else 0,
                 ),
                 time.monotonic(),
+                False,
             )
 
         if not track.armed:
@@ -1905,7 +1929,7 @@ class Window(QMainWindow):
                 ("Input", chosen(innames, current(tr.input_device, ins, innames))),
                 (
                     "MIDI input",
-                    chosen(["Off"] + ports, self.port.name if self.port else "Off"),
+                    chosen(["Off"] + ports, self.midi_port_name or "Off"),
                 ),
                 (
                     "Preferred sample rate",
@@ -1925,17 +1949,294 @@ class Window(QMainWindow):
         tr.input_device = ins[ii - 1] if ii else None
         tr.requested_rate = int(d["Preferred sample rate"])
         tr.buffer = int(d["Buffer frames"])
-        if self.port:
-            self.port.close()
-            self.port = None
-        if d["MIDI input"] != "Off":
-            self.port = mido.open_input(
-                d["MIDI input"],
-                callback=lambda msg: self.midi_message.emit(msg, time.monotonic()),
-            )
+        self.open_midi_input(d["MIDI input"])
         self.on_tick()
 
-    def on_midi(self, msg, received):
+    def open_midi_input(self, name, persist=True):
+        import mido
+
+        if name == self.midi_port_name and self.port:
+            return
+        new_port = None
+        if name and name != "Off":
+            new_port = mido.open_input(
+                name,
+                callback=lambda msg: self.midi_message.emit(msg, time.monotonic()),
+            )
+        if self.port:
+            self.port.close()
+        self.port = new_port
+        self.midi_port_name = name if new_port else ""
+        if persist:
+            if self.midi_port_name:
+                self.settings.setValue("midiInput", self.midi_port_name)
+            else:
+                self.settings.remove("midiInput")
+
+    def restore_midi_input(self):
+        name = self.settings.value("midiInput", "")
+        if not name:
+            return
+        try:
+            import mido
+
+            if name not in mido.get_input_names():
+                self.info("MIDI input unavailable · " + name)
+                return
+            self.open_midi_input(name, False)
+            self.info("MIDI connected · " + name)
+        except Exception as exc:
+            self.info("MIDI connection failed · " + str(exc))
+
+    def active_controller(self):
+        if not self.midi_port_name:
+            raise ValueError("Choose a MIDI input before editing its control profile.")
+        return self.controller_profiles.setdefault(
+            self.midi_port_name,
+            {"name": self.midi_port_name, "mappings": []},
+        )
+
+    def save_controller_profiles(self):
+        self.settings.setValue(
+            "controllerProfiles",
+            json.dumps(self.controller_profiles, separators=(",", ":")),
+        )
+
+    def controller_menu(self):
+        self.active_controller()
+        menu = QMenu(self)
+        action(menu, "Learn a control…", lambda: self.run(self.learn_midi_control))
+        action(menu, "Review or remove mappings…", self.review_midi_controls)
+        menu.addSeparator()
+        action(menu, "Import profile…", lambda: self.run(self.import_midi_profile))
+        action(menu, "Export profile…", lambda: self.run(self.export_midi_profile))
+        action(menu, "Reset profile…", self.reset_midi_profile)
+        self.popup(menu)
+
+    def learn_midi_control(self):
+        label_name, ok = QInputDialog.getItem(
+            self,
+            "MIDI learn",
+            "Studio control",
+            list(LABELS),
+            editable=False,
+        )
+        if not ok:
+            return
+        target = LABELS[label_name]
+        mode = "trigger"
+        if CONTROLS[target][1] == "continuous":
+            mode_name, ok = QInputDialog.getItem(
+                self,
+                "MIDI learn",
+                "Hardware control type",
+                list(MODES),
+                editable=False,
+            )
+            if not ok:
+                return
+            mode = MODES[mode_name]
+        self.midi_learn = {"target": target, "mode": mode}
+        self.info("MIDI learn · move or press the hardware control for " + label_name)
+
+    def review_midi_controls(self):
+        profile = self.active_controller()
+        mappings = profile["mappings"]
+        if not mappings:
+            self.info("This controller profile has no mappings yet.")
+            return
+        labels = [
+            f"{mapping['source']}  →  {CONTROLS[mapping['target']][0]}"
+            for mapping in mappings
+        ]
+        selected, ok = QInputDialog.getItem(
+            self, "Controller mappings", "Remove mapping", labels, editable=False
+        )
+        if ok:
+            mappings.pop(labels.index(selected))
+            self.save_controller_profiles()
+            self.controller_state.clear()
+            self.info("MIDI mapping removed")
+
+    def export_midi_profile(self):
+        profile = self.active_controller()
+        safe = "".join(
+            char if char.isalnum() or char in " -_" else "_" for char in profile["name"]
+        )
+        path = QFileDialog.getSaveFileName(
+            self,
+            "Export controller profile",
+            safe + ".omarg-controller.json",
+            "OMARG controller profile (*.json)",
+        )[0]
+        if path:
+            Path(path).write_text(
+                export_profile(self.midi_port_name, profile), encoding="utf-8"
+            )
+            self.info("Controller profile exported · " + Path(path).name)
+
+    def import_midi_profile(self):
+        path = QFileDialog.getOpenFileName(
+            self,
+            "Import controller profile",
+            "",
+            "OMARG controller profile (*.json)",
+        )[0]
+        if path:
+            profile = import_profile(Path(path).read_text(encoding="utf-8"))
+            self.controller_profiles[self.midi_port_name] = profile
+            self.save_controller_profiles()
+            self.controller_state.clear()
+            self.info(
+                f"Imported {len(profile['mappings'])} mappings for "
+                + self.midi_port_name
+            )
+
+    def reset_midi_profile(self):
+        if (
+            QMessageBox.question(
+                self,
+                "Reset controller profile",
+                "Remove every mapping for " + self.midi_port_name + "?",
+            )
+            == QMessageBox.StandardButton.Yes
+        ):
+            self.controller_profiles[self.midi_port_name] = {
+                "name": self.midi_port_name,
+                "mappings": [],
+            }
+            self.save_controller_profiles()
+            self.controller_state.clear()
+            self.info("Controller profile reset")
+
+    def update_mix_control(self, track_id, attr, value):
+        slider = getattr(self, "mix_controls", {}).get((track_id, attr))
+        if slider:
+            slider.blockSignals(True)
+            slider.setValue(round(value * 100))
+            slider.blockSignals(False)
+
+    def apply_controller_event(self, event, received):
+        target = event.target
+        if CONTROLS[target][1] == "continuous":
+            track = self.track
+            if target.startswith("track.") and not track:
+                return
+            attr = target.split(".")[1]
+            current = (
+                self.project.master
+                if target == "master.volume"
+                else getattr(track, attr)
+            )
+            if received - self.controller_last_edit.get(event.source, -1e9) > 0.45:
+                self.remember()
+            self.controller_last_edit[event.source] = received
+            value = apply_continuous(event, current)
+            if target == "master.volume":
+                self.project.master = value
+                if self.transport.engine:
+                    self.transport.engine.project.master = value
+                self.update_mix_control("", "master", value)
+            else:
+                setattr(track, attr, value)
+                if self.transport.engine:
+                    lane = next(
+                        (
+                            x
+                            for x in self.transport.engine.lanes
+                            if x.track.id == track.id
+                        ),
+                        None,
+                    )
+                    if lane:
+                        setattr(lane.track, attr, value)
+                self.update_mix_control(track.id, attr, value)
+            self.mark_mix()
+            return
+        actions = {
+            "transport.play": self.play,
+            "transport.stop": self.stop,
+            "transport.record": lambda: self.play(True),
+            "transport.start": lambda: self.seek(0),
+            "transport.loop": self.toggle_loop,
+            "transport.click": self.toggle_click,
+            "view.arrangement": lambda: self.show_page(0),
+            "view.launcher": lambda: self.show_page(1),
+            "view.mixer": lambda: self.show_page(2),
+        }
+        if target in actions:
+            actions[target]()
+            return
+        if target in ("track.previous", "track.next") and self.project.tracks:
+            current = next(
+                (
+                    i
+                    for i, track in enumerate(self.project.tracks)
+                    if track.id == self.track_id
+                ),
+                0,
+            )
+            direction = -1 if target.endswith("previous") else 1
+            self.select(
+                self.project.tracks[(current + direction) % len(self.project.tracks)],
+                None,
+            )
+            return
+        if target in ("track.mute", "track.solo", "track.arm") and self.track:
+            self.toggle_track(
+                self.track,
+                {"track.mute": "mute", "track.solo": "solo", "track.arm": "armed"}[
+                    target
+                ],
+            )
+            return
+        if target.startswith("scene."):
+            self.launch_number(int(target.split(".")[1]))
+        elif target.startswith("slot."):
+            self.launch_number(int(target.split(".")[1]), True)
+
+    def handle_controller(self, msg, received):
+        source = source_for(msg)
+        if self.midi_learn and source:
+            profile = self.active_controller()
+            mapping = {"source": source, **self.midi_learn}
+            profile["mappings"] = [
+                item for item in profile["mappings"] if item["source"] != source
+            ] + [mapping]
+            self.midi_learn = None
+            self.controller_state.clear()
+            self.save_controller_profiles()
+            self.info(
+                "MIDI learned · " + source + " → " + CONTROLS[mapping["target"]][0]
+            )
+            return True
+        profile = self.controller_profiles.get(self.midi_port_name, {})
+        matched = False
+        for mapping in profile.get("mappings", []):
+            if mapping.get("source") != source:
+                continue
+            matched = True
+            event = dispatch_control(mapping, msg, self.controller_state)
+            if event:
+                self.run(lambda e=event: self.apply_controller_event(e, received))
+        return matched
+
+    def on_midi(self, msg, received, controller=True):
+        if controller and self.handle_controller(msg, received):
+            return
+        expressive = {
+            "control_change",
+            "pitchwheel",
+            "aftertouch",
+            "polytouch",
+            "program_change",
+        }
+        if msg.type in expressive:
+            if self.transport.playing:
+                for lane in self.transport.engine.lanes:
+                    if lane.track.armed and (lane.instrument or lane.legacy_audio):
+                        lane.live_messages.append((bytes(msg.bytes()), 0.0))
+            return
         if msg.type not in ("note_on", "note_off"):
             return
         tr = self.transport
@@ -2166,6 +2467,7 @@ class Window(QMainWindow):
         lay = self.mix_lay
         clear_layout(lay)
         self.meters = {}
+        self.mix_controls = {}
         for t in self.project.tracks:
             panel = frame("panel")
             lay.addWidget(panel)
@@ -2195,6 +2497,7 @@ class Window(QMainWindow):
                     lambda v, tr=t, a=attr: self.mix_change(tr, a, v)
                 )
                 row.addWidget(slider, 2 if attr == "volume" else 1)
+                self.mix_controls[(t.id, attr)] = slider
             meter = label("−∞ dB", 10, GREEN, False, True)
             meter.setFixedWidth(63)
             row.addWidget(meter)
@@ -2212,6 +2515,7 @@ class Window(QMainWindow):
         slider.sliderPressed.connect(self.remember)
         slider.valueChanged.connect(self.master_change)
         row.addWidget(slider, 1)
+        self.mix_controls[("", "master")] = slider
         row.addWidget(label("Stereo  /  soft limiter", 11, MUTED))
         for name, spec in self.project.groups.items():
             lay.addWidget(

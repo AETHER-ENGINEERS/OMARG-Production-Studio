@@ -2,18 +2,21 @@ import json
 import os
 import tempfile
 import threading
+import time
+import unittest
 from fractions import Fraction as F
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QPoint, Qt
+from mido import Message
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
-from omarg.app import Window, STYLE
-from omarg.project import Project
+
+from omarg.app import STYLE, Window
 from omarg.audio import export_audio
+from omarg.project import Project
 from omarg.workers import Worker
 
 
@@ -87,6 +90,36 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(
             any(region.at == 2 and region.pattern == r.pattern for region in t.regions)
         )
+
+    def test_controller_profile_drives_mixer_and_selection(self):
+        w = self.w
+        with tempfile.TemporaryDirectory() as folder:
+            w.settings = QSettings(
+                str(Path(folder) / "controller.ini"), QSettings.Format.IniFormat
+            )
+            w.midi_port_name = "Code 49"
+            w.controller_profiles = {
+                "Code 49": {
+                    "name": "Code 49",
+                    "mappings": [
+                        {
+                            "source": "cc:0:7",
+                            "target": "track.volume",
+                            "mode": "absolute",
+                        },
+                        {
+                            "source": "note:0:41",
+                            "target": "track.next",
+                            "mode": "trigger",
+                        },
+                    ],
+                }
+            }
+            first = w.track
+            w.on_midi(Message("control_change", control=7, value=127), time.monotonic())
+            self.assertEqual(first.volume, 1.5)
+            w.on_midi(Message("note_on", note=41, velocity=100), time.monotonic())
+            self.assertNotEqual(w.track.id, first.id)
 
 
 class WorkerProtocolTests(unittest.TestCase):

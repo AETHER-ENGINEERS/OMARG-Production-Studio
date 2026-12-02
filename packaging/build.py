@@ -27,6 +27,7 @@ def main():
             "LICENSE",
             "pyproject.toml",
             "docs/desktop.md",
+            "docs/architecture.md",
             "docs/connections.md",
             "docs/studio.png",
         ):

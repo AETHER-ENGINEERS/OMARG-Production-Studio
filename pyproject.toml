@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omarg-studio"
-version = "0.1.0"
+version = "0.0.1.dev0"
 description = "OMARG native music production studio"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -17,6 +17,7 @@ speech = ["piper-tts>=1.3,<2"]
 
 [project.scripts]
 omarg-model-worker = "omarg.model_worker:main"
+omarg-realtime-probe = "omarg.benchmark:main"
 
 [project.gui-scripts]
 omarg-studio = "omarg.app:main"

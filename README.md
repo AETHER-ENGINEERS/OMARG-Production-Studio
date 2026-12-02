@@ -21,7 +21,7 @@ python -m omarg
 
 The **Desktop studio** GitHub Actions workflow builds platform archives for Windows x64, Apple Silicon and Intel macOS, and Linux x64. Each job launches its packaged executable and checks a stereo render before uploading its archive. Open a successful run and download the artifact for your platform.
 
-[Desktop guide and acceptance status](docs/desktop.md) · [Legacy plugins, local model workers, and lyrics providers](docs/connections.md)
+[Desktop guide and acceptance status](docs/desktop.md) · [Runtime architecture and v0.0.1 gates](docs/architecture.md) · [Legacy plugins, local model workers, and lyrics providers](docs/connections.md)
 
 ## One project, three ways to make music
 
