@@ -1,12 +1,11 @@
 """Block renderer shared by the audio device, the launcher and file delivery."""
 
+import io
+import os
+import tempfile
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-import io
-import math
-import os
 from pathlib import Path
-import tempfile
 
 import numpy as np
 import pedalboard as pb
@@ -116,6 +115,10 @@ class Lane:
         self.live_messages = []
         self.chain = []
         self.plugin_automation = []
+        self.latency = 0
+        self.compensation = 0
+        self.compensation_frame = None
+        self.compensation_audio = np.zeros((2, 0), np.float32)
         self.queued_audio = np.zeros((2, 0), np.float32)
         self.raw_frame = None
         self.output_frame = None
@@ -124,6 +127,9 @@ class Lane:
             try:
                 if spec.get("path"):
                     plugin = open_plugin(spec, trusted)
+                    self.latency += max(
+                        0, min(int(plugin.info.get("latency", 0)), rate * 10)
+                    )
                     self.plugin_automation.append((plugin, spec.get("automation", {})))
                     if plugin.is_instrument:
                         self.instrument = plugin
@@ -200,6 +206,21 @@ class Lane:
         self.gain_points = sorted(
             (self.sample(beat(pos)), float(gain)) for pos, gain in track.automation
         )
+        self.pan_points = self.control_points("pan")
+        self.send_points = self.control_points("send")
+
+    def control_points(self, name):
+        return sorted(
+            (self.sample(beat(pos)), float(value))
+            for pos, value in self.track.automation_lanes.get(name, [])
+        )
+
+    @staticmethod
+    def automation_values(points, start, size, default):
+        if not points:
+            return default
+        positions, values = zip(*points)
+        return np.interp(np.arange(start, start + size), positions, values)
 
     def sample(self, pos):
         return round(self.clock.time(pos) * self.rate)
@@ -235,7 +256,15 @@ class Lane:
         data = np.concatenate(chunks, axis=1)
         self.queued_audio = data[:, size:]
         self.output_frame = start + size
-        return data[:, :size]
+        data = data[:, :size]
+        if not self.compensation:
+            return data
+        if self.compensation_frame != start:
+            self.compensation_audio = np.zeros((2, self.compensation), dtype=np.float32)
+        delayed = np.concatenate((self.compensation_audio, data), axis=1)
+        self.compensation_audio = delayed[:, size:]
+        self.compensation_frame = start + size
+        return delayed[:, :size]
 
     def source(self, start, size):
         end = start + size
@@ -389,17 +418,24 @@ class Lane:
         return out
 
     def apply_fader(self, out, start):
-        end = start + out.shape[1]
+        size = out.shape[1]
+        end = start + size
         gain = self.track.volume
         if self.gain_points:
             times, values = zip(*self.gain_points)
             gain = gain * np.interp(np.arange(start, end), times, values)
-        angle = (self.track.pan + 1) * np.pi / 4
-        return (
-            out
-            * gain
-            * np.array([[math.cos(angle)], [math.sin(angle)]], dtype=np.float32)
+        pan = self.automation_values(self.pan_points, start, size, self.track.pan)
+        angle = (pan + 1) * np.pi / 4
+        balance = np.asarray([np.cos(angle), np.sin(angle)], dtype=np.float32)
+        if balance.ndim == 1:
+            balance = balance[:, None]
+        return out * gain * balance
+
+    def apply_send(self, raw, fader, start):
+        level = self.automation_values(
+            self.send_points, start, raw.shape[1], self.track.send
         )
+        return (raw if self.track.pre_send else fader) * level
 
 
 class Renderer:
@@ -417,6 +453,9 @@ class Renderer:
             for t in project.tracks
             if only is None or t.id in keys
         ]
+        self.plugin_latency = max((lane.latency for lane in self.lanes), default=0)
+        for lane in self.lanes:
+            lane.compensation = self.plugin_latency - lane.latency
         self.buses = {}
         for name, spec in project.groups.items():
             board = pb.Pedalboard(
@@ -479,7 +518,7 @@ class Renderer:
                 buses[t.group] += buf
             else:
                 mix += buf
-            send += (raw if t.pre_send else buf) * t.send
+            send += lane.apply_send(raw, buf, start)
         for name, bus in buses.items():
             spec, board = self.buses[name]
             if board:

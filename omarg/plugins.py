@@ -1,10 +1,11 @@
 """Native plugins run in crash-isolation child processes."""
 
 import base64
+import weakref
 from multiprocessing import get_context
 from pathlib import Path
-import weakref
-from .plugin_library import plugin_format, check_platform, run_legacy
+
+from .plugin_library import check_platform, plugin_format, run_legacy
 
 
 def worker(pipe, path, name, state, scan):
@@ -23,7 +24,18 @@ def worker(pipe, path, name, state, scan):
         if state:
             plugin.raw_state = base64.b64decode(state)
         prime = bool(state) and plugin.is_instrument
-        pipe.send((True, {"instrument": plugin.is_instrument, "name": plugin.name}))
+        latency = getattr(plugin, "latency_samples", 0)
+        pipe.send(
+            (
+                True,
+                {
+                    "instrument": plugin.is_instrument,
+                    "name": plugin.name,
+                    "latency": max(0, int(latency or 0)),
+                    "outputs": 2,
+                },
+            )
+        )
         while True:
             cmd, args = pipe.recv()
             if cmd == "close":

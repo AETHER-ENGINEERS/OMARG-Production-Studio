@@ -1,4 +1,4 @@
-from PySide6.QtCore import QPointF, QRectF, Qt, QSize
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -9,7 +9,7 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygonF,
 )
-from PySide6.QtWidgets import QPushButton, QLabel
+from PySide6.QtWidgets import QLabel, QPushButton
 
 BG = "#121117"
 PANEL = "#1d1a22"
@@ -183,6 +183,10 @@ def glyph(p, name, x, y, size=18, tone=MUTED):
     elif name == "click":
         lines((5, 20), (10, 4), (14, 4), (19, 20), (5, 20))
         lines((11, 16), (19, 7))
+    elif name == "automation":
+        lines((3, 17), (8, 11), (13, 14), (21, 5))
+        for a, b in ((3, 17), (8, 11), (13, 14), (21, 5)):
+            ellipse(a - 1.5, b - 1.5, 3, 3)
     elif name == "settings":
         for b, a in [(6, 9), (12, 16), (18, 7)]:
             lines((3, b), (a - 2, b))

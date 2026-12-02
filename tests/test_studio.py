@@ -1,7 +1,8 @@
-from fractions import Fraction as F
-from pathlib import Path
 import tempfile
 import unittest
+from fractions import Fraction as F
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
@@ -10,7 +11,7 @@ from omarg.audio import Renderer, export_audio
 from omarg.clock import Clock, Marker
 from omarg.demo import night_transit
 from omarg.midi import export_midi, import_midi
-from omarg.project import Project, Region, Note, blank
+from omarg.project import Note, Project, Region, Track, blank
 from omarg.recording import RecordingPlan
 from omarg.transport import Performance, write_range
 
@@ -167,6 +168,63 @@ class AudioTests(unittest.TestCase):
         self.assertGreater(np.abs(Renderer(p).block(0, 2048)).max(), 0.1)
         t.automation = [("0", 0.0)]
         self.assertEqual(abs(Renderer(p).block(0, 2048)).max(), 0.0)
+
+    def test_pan_automation_and_plugin_delay_compensation(self):
+        p = blank()
+        p.conductor[0].bpm = 60
+        first = p.tracks[0]
+        first.name = "Direct"
+        first.voice = "Audio"
+        first.volume = 1.0
+        second = Track("Delayed", "Audio", "#ffffff", volume=1.0)
+        second.fx = [{"path": "/fake.vst3"}]
+        p.tracks.append(second)
+        data = np.full((48000, 1), 0.2, np.float32)
+        asset = p.add_audio(data, 48000)
+        pattern = p.pattern("Constant", 1, asset=asset)
+        first.regions = [Region(pattern.id, F(0), F(1))]
+        second.regions = [Region(pattern.id, F(0), F(1))]
+
+        class DelayedPlugin:
+            is_instrument = False
+            format = "VST3"
+
+            def __init__(self):
+                self.info = {"latency": 4, "outputs": 2}
+                self.queue = np.zeros((2, 4), np.float32)
+
+            def call(self, command, *args):
+                if command == "audio":
+                    joined = np.concatenate((self.queue, args[0]), axis=1)
+                    self.queue = joined[:, -4:]
+                    return joined[:, : args[0].shape[1]]
+                if command == "set":
+                    return None
+                raise AssertionError(command)
+
+        with patch("omarg.audio.open_plugin", return_value=DelayedPlugin()):
+            aligned = Renderer(p, rate=48000).block(0, 20, master=False)
+        np.testing.assert_allclose(aligned[:4], 0, atol=1e-7)
+        np.testing.assert_allclose(
+            aligned[4:18], np.full((14, 2), 0.2 * np.sqrt(2)), atol=1e-6
+        )
+
+        second.mute = True
+        first.automation_lanes["pan"] = [("0", -1.0), ("1", 1.0)]
+        swept = Renderer(p, rate=48000).block(0, 48000, master=False)
+        self.assertGreater(swept[0, 0], 0.19)
+        self.assertLess(abs(swept[0, 1]), 1e-6)
+        self.assertGreater(swept[-1, 1], swept[-1, 0] * 20)
+
+        p.tracks = [first]
+        first.automation_lanes["send"] = [("0", 0.0), ("1", 1.0)]
+        lane = Renderer(p, rate=48000).lanes[0]
+        signal = np.ones((2, 48000), np.float32)
+        sent = lane.apply_send(signal, signal, 0)
+        self.assertEqual(sent[0, 0], 0.0)
+        self.assertGreater(sent[0, -1], 0.99)
+        restored = Project.from_manifest(p.manifest(), p.assets)
+        self.assertEqual(restored.tracks[0].automation_lanes["pan"][1][1], 1.0)
 
     def test_missing_plugin_preserves_its_state(self):
         p = blank()

@@ -1,8 +1,5 @@
 """Portable project, linked patterns, listening snapshots and atomic persistence."""
 
-from dataclasses import asdict, dataclass, field, fields
-from fractions import Fraction
-from pathlib import Path
 import copy
 import hashlib
 import io
@@ -11,8 +8,12 @@ import os
 import tempfile
 import uuid
 import zipfile
+from dataclasses import asdict, dataclass, field, fields
+from fractions import Fraction
+from pathlib import Path
 
 import soundfile as sf
+
 from .clock import Clock, Marker, beat
 
 COLORS = [
@@ -85,6 +86,7 @@ class Track:
     fx: list = field(default_factory=list)
     send: float = 0.0
     automation: list = field(default_factory=list)
+    automation_lanes: dict = field(default_factory=dict)
     instrument: dict = field(default_factory=dict)
     sample: str = ""
     id: str = field(default_factory=uid)

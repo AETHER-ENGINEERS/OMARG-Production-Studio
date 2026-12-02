@@ -1,8 +1,8 @@
 """Inventory plugin bundles without executing code during a folder search."""
 
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
@@ -82,7 +82,12 @@ def run_legacy(pipe, path, state, scan):
                 True,
                 [plugin.name]
                 if scan
-                else {"instrument": plugin.is_instrument, "name": plugin.name},
+                else {
+                    "instrument": plugin.is_instrument,
+                    "name": plugin.name,
+                    "latency": max(0, int(plugin.fx.latency)),
+                    "outputs": int(plugin.fx.outputs),
+                },
             )
         )
         if scan:

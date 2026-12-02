@@ -71,7 +71,7 @@ from .theme import (
     label,
 )
 from .transport import Transport, write_range
-from .views import Arrange, Piano, Steps, snap
+from .views import Arrange, Automation, Piano, Steps, snap
 from .workers import Worker
 
 
@@ -432,6 +432,7 @@ class Window(QMainWindow):
                 ("Channel rack", "rack"),
                 ("Piano roll", "piano"),
                 ("Inspector", "settings"),
+                ("Automation", "automation"),
             ]
         ):
             b = self.btn(name, ico, lambda k=i: self.show_editor(k))
@@ -466,6 +467,27 @@ class Window(QMainWindow):
         self.inspector = QWidget()
         self.inspector_lay = layout(QVBoxLayout, self.inspector, (16, 10, 16, 10), 8)
         self.edit_stack.addWidget(self.inspector)
+        automation_page = QWidget()
+        automation_layout = layout(QVBoxLayout, automation_page)
+        automation_bar = layout(QHBoxLayout, None, (14, 6, 12, 4), 6)
+        automation_layout.addLayout(automation_bar)
+        automation_bar.addWidget(label("Lane", 10, DIM, True, True))
+        self.automation_target = QComboBox()
+        self.automation_target.setMinimumWidth(220)
+        self.automation_target.currentIndexChanged.connect(
+            self.choose_automation_target
+        )
+        automation_bar.addWidget(self.automation_target)
+        automation_bar.addWidget(
+            self.btn("Point list…", None, lambda: self.edit_automation(self.track))
+        )
+        automation_bar.addWidget(
+            self.btn("Clear lane", None, self.clear_automation_lane)
+        )
+        automation_bar.addStretch()
+        self.automation = Automation(self)
+        automation_layout.addWidget(self.automation, 1)
+        self.edit_stack.addWidget(automation_page)
         self.splitter.setSizes([440, 210])
         self.launch_page, self.launch_lay = self.page_shell(
             "Clip launcher", self.add_scene, "Scene"
@@ -629,6 +651,8 @@ class Window(QMainWindow):
         self.steps.update()
         if self.editor == 2:
             self.draw_inspector()
+        if self.editor == 3:
+            self.refresh_automation_targets()
         if whole and self.page == 1:
             self.draw_launcher()
         if whole and self.page == 2:
@@ -667,6 +691,8 @@ class Window(QMainWindow):
                 meter.setText(
                     f"{20 * math.log10(peak):.1f} dB" if peak > 0.0001 else "−∞ dB"
                 )
+        if self.editor == 3:
+            self.automation.update()
 
     def update_tabs(self):
         for i, b in enumerate(self.nav):
@@ -687,6 +713,8 @@ class Window(QMainWindow):
             self.piano.center_notes()
         if i == 2:
             self.draw_inspector()
+        if i == 3:
+            self.refresh_automation_targets()
 
     def open_editor(self):
         self.show_editor(2 if self.pattern and self.pattern.asset else 1)
@@ -2514,7 +2542,7 @@ class Window(QMainWindow):
             self.meters[t.id] = meter
             row.addWidget(self.btn("Route", None, lambda tr=t: self.route_track(tr)))
             row.addWidget(self.btn("FX", None, lambda tr=t: self.select_fx(tr)))
-            row.addWidget(self.btn("Auto", None, lambda tr=t: self.edit_automation(tr)))
+            row.addWidget(self.btn("Auto", None, lambda tr=t: self.open_automation(tr)))
         panel = frame("panel")
         lay.addWidget(panel)
         row = layout(QHBoxLayout, panel, (10, 10, 10, 10), 10)
@@ -2562,26 +2590,65 @@ class Window(QMainWindow):
         self.changed()
 
     def edit_automation(self, t):
-        text = "\n".join(f"{at}, {value}" for at, value in t.automation)
+        if not t:
+            return
+        points = self.automation.points()
+        low, high = self.automation.limits()
+        text = "\n".join(f"{at}, {value}" for at, value in points)
         d = ask(
             self,
-            t.name + " gain automation",
+            t.name + " · " + self.automation.target_name,
             [("Points", ("text", text))],
-            "Enter one quarter-note position and gain multiplier per line, separated by a comma. The mixer interpolates between points.",
+            "Enter one quarter-note position and value per line, separated by a comma. The Studio interpolates between points.",
         )
         if not d:
             return
-        points = []
+        parsed = []
         for ln in d["Points"].splitlines():
             if not ln.strip():
                 continue
-            at, vol = ln.split(",")
-            at, vol = beat(at.strip()), float(vol)
-            if at < 0 or not 0 <= vol <= 2:
-                raise ValueError("Gain must be between 0 and 2.")
-            points.append((str(at), vol))
+            at, value = ln.split(",")
+            at, value = beat(at.strip()), float(value)
+            if at < 0 or not low <= value <= high:
+                raise ValueError(f"Value must be between {low:g} and {high:g}.")
+            parsed.append((str(at), value))
         self.remember()
-        t.automation = points
+        points[:] = sorted(parsed, key=lambda item: beat(item[0]))
+        self.changed()
+
+    def open_automation(self, track):
+        self.select(track, None)
+        self.show_editor(3)
+
+    def refresh_automation_targets(self):
+        options = self.automation.options()
+        current = self.automation.target
+        self.automation_target.blockSignals(True)
+        self.automation_target.clear()
+        selected = 0
+        for index, (name, target) in enumerate(options):
+            self.automation_target.addItem(name, target)
+            if target == current:
+                selected = index
+        self.automation_target.setCurrentIndex(selected)
+        self.automation_target.blockSignals(False)
+        name, target = options[selected]
+        self.automation.set_target(target, name)
+
+    def choose_automation_target(self, index):
+        if index < 0:
+            return
+        self.automation.set_target(
+            self.automation_target.itemData(index),
+            self.automation_target.itemText(index),
+        )
+
+    def clear_automation_lane(self):
+        points = self.automation.points()
+        if not points:
+            return
+        self.remember()
+        points.clear()
         self.changed()
 
     def route_track(self, t):
