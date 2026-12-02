@@ -16,9 +16,11 @@ Pass a saved session as the positional argument and authorize any plugin paths w
 
 The native-core extraction begins when any supported reference machine cannot meet the release workload without increasing its buffer, or when GIL/process-copy overhead prevents stable live input. The first native boundary will own the audio callback, graph scheduling, buffer reuse, latency accounting, and inter-process plugin transport. Rust or C++ may implement it; the ABI and measured behavior decide, not language fashion.
 
-## v0.0.1 release gates
+## Preview builds and the v0.0.1 release gates
 
-The first pre-release is cut only after these checks are recorded on Windows x64, Apple Silicon macOS, Intel macOS, and Linux x64:
+Team preview builds may be published as GitHub pre-releases before hardware qualification so collaborators can review the visual language, workflows, plugin discovery, controller mapping and model connections. Their tag and in-app badge must identify them as previews, and their release notes must list the remaining qualification work.
+
+Promotion to `v0.0.1` happens only after these checks are recorded on Windows x64, Apple Silicon macOS, Intel macOS, and Linux x64:
 
 - 30 minutes of uninterrupted playback and simultaneous MIDI/audio capture at 48 kHz with 128-, 256-, and 512-frame buffers where the interface supports them.
 - No unexplained dropouts in the Night Transit session and a documented stress session; the offline probe records no deadline misses at the accepted workload.
@@ -28,4 +30,4 @@ The first pre-release is cut only after these checks are recorded on Windows x64
 - Music, voice, and lyrics endpoints can be discovered, selected, rendered, and traced without saving bearer credentials in the project.
 - Every platform package launches, creates a non-silent 48 kHz stereo render, and passes the repository test suite.
 
-These are pre-release gates, not the claim that v0.0.1 has already surpassed every commercial DAW. Multi-output instruments, native plugin sidechains, comprehensive plugin delay compensation, graphical automation, signed installers, accessibility qualification, and large commercial sessions remain explicit work until their own acceptance evidence exists.
+These are release gates, not the claim that v0.0.1 has already surpassed every commercial DAW. Multi-output instruments, native plugin sidechains, comprehensive plugin delay compensation, graphical automation, signed installers, accessibility qualification, and large commercial sessions remain explicit work until their own acceptance evidence exists.
