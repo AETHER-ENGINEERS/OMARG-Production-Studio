@@ -91,6 +91,22 @@ def voice(name, pitch, age, held, velocity, attack=0.008, release=0.12):
     return sound * env * velocity * 0.54
 
 
+def sampler_voice(sample, rate, pitch, root, age, held, velocity, release):
+    """Pitch a decoded sample while sharing the built-in release envelope."""
+    index = age * rate * 2 ** ((pitch - root) / 12)
+    env = np.exp(-np.maximum(0, age - held) * 6 / max(0.006, release))
+    return (
+        np.stack(
+            [
+                np.interp(index, np.arange(len(sample)), channel, right=0)
+                for channel in sample.T[:2]
+            ]
+        )
+        * env
+        * velocity
+    )
+
+
 @dataclass
 class Event:
     start: int
@@ -357,21 +373,15 @@ class Lane:
                 if sample_id in self.assets:
                     sample, sr = self.assets[sample_id]
                     root = layer["root"] if layer else 60
-                    index = age * sr * 2 ** ((e.pitch - root) / 12)
-                    env = np.exp(
-                        -np.maximum(0, age - e.held / self.rate)
-                        * 6
-                        / max(0.006, self.track.release)
-                    )
-                    signal = (
-                        np.stack(
-                            [
-                                np.interp(index, np.arange(len(sample)), ch, right=0)
-                                for ch in sample.T
-                            ]
-                        )
-                        * env
-                        * e.velocity
+                    signal = sampler_voice(
+                        sample,
+                        sr,
+                        e.pitch,
+                        root,
+                        age,
+                        e.held / self.rate,
+                        e.velocity,
+                        self.track.release,
                     )
                 else:
                     signal = voice(
