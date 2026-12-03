@@ -8,7 +8,7 @@ from PySide6.QtGui import QPainter, QPainterPath, QPolygonF
 from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
 from .clock import beat
-from .project import VOICES, Note
+from .project import VOICES, MidiEvent, Note
 from .theme import (
     BG,
     DIM,
@@ -63,6 +63,57 @@ class Automation(QWidget):
         track = self.win.track
         if not track:
             return result
+        pattern = self.win.pattern
+        if pattern and not pattern.asset:
+            channels = sorted(
+                {event.channel for event in pattern.events}
+                | {note.channel for note in pattern.notes if note.channel is not None}
+                | {0}
+            )
+            for channel in channels:
+                suffix = f" · Ch {channel + 1}" if len(channels) > 1 else ""
+                controllers = sorted(
+                    {1, 11, 64}
+                    | {
+                        event.data1
+                        for event in pattern.events
+                        if event.type == "control_change" and event.channel == channel
+                    }
+                )
+                controller_names = {
+                    1: "Mod wheel",
+                    11: "Expression",
+                    64: "Sustain pedal",
+                }
+                lanes = [
+                    (
+                        controller_names.get(controller, f"CC {controller}"),
+                        "control_change",
+                        controller,
+                    )
+                    for controller in controllers
+                ] + [
+                    ("Pitch bend", "pitchwheel", None),
+                    ("Channel pressure", "aftertouch", None),
+                    ("Program change", "program_change", None),
+                ]
+                lanes += [
+                    (f"Poly pressure · {pitchname(note)}", "polytouch", note)
+                    for note in sorted(
+                        {
+                            event.data1
+                            for event in pattern.events
+                            if event.type == "polytouch" and event.channel == channel
+                        }
+                    )
+                ]
+                for name, kind, controller in lanes:
+                    result.append(
+                        (
+                            f"Clip · {name}{suffix}",
+                            ("midi", kind, controller, channel),
+                        )
+                    )
         specs = ([track.instrument] if track.instrument else []) + list(track.fx)
         for index, spec in enumerate(specs):
             is_instrument = index == 0 and bool(track.instrument)
@@ -94,19 +145,69 @@ class Automation(QWidget):
                 else track.fx[int(location)]
             )
             return spec.setdefault("automation", {}).setdefault(key, [])
+        if isinstance(self.target, tuple) and self.target[0] == "midi":
+            pattern = self.win.pattern
+            if not pattern:
+                return []
+            _, kind, controller, channel = self.target
+            return [
+                (
+                    str(event.at),
+                    event.data2
+                    if kind in ("control_change", "polytouch")
+                    else event.data1,
+                )
+                for event in pattern.events
+                if event.type == kind
+                and event.channel == channel
+                and (controller is None or event.data1 == controller)
+            ]
         return []
+
+    def replace_points(self, points):
+        if not (isinstance(self.target, tuple) and self.target[0] == "midi"):
+            lane = self.points()
+            lane[:] = points
+            return
+        pattern = self.win.pattern
+        if not pattern:
+            return
+        _, kind, controller, channel = self.target
+        pattern.events[:] = [
+            event
+            for event in pattern.events
+            if not (
+                event.type == kind
+                and event.channel == channel
+                and (controller is None or event.data1 == controller)
+            )
+        ]
+        for at, value in points:
+            value = round(value)
+            if kind in ("control_change", "polytouch"):
+                event = MidiEvent(beat(at), kind, channel, controller, value)
+            else:
+                event = MidiEvent(beat(at), kind, channel, value)
+            pattern.events.append(event)
 
     def limits(self):
         if self.target == "volume":
             return 0.0, 2.0
         if self.target == "pan":
             return -1.0, 1.0
+        if isinstance(self.target, tuple) and self.target[0] == "midi":
+            return (-8192.0, 8191.0) if self.target[1] == "pitchwheel" else (0.0, 127.0)
         return 0.0, 1.0
 
     def metrics(self):
         width = max(1, self.width() - self.left - self.right)
         height = max(1, self.height() - self.top - self.bottom)
-        end = max(float(self.win.project.end), 4.0)
+        pattern = self.win.pattern
+        end = (
+            float(pattern.length)
+            if isinstance(self.target, tuple) and self.target[0] == "midi" and pattern
+            else max(float(self.win.project.end), 4.0)
+        )
         return width, height, end
 
     def xy(self, at, value):
@@ -122,6 +223,8 @@ class Automation(QWidget):
         at = snap(
             max(0, min(end, (point.x() - self.left) / width * end)), self.win.grid
         )
+        if isinstance(self.target, tuple) and self.target[0] == "midi":
+            at = min(at, max(F(0), beat(end) - F(1, 960)))
         value = high - (point.y() - self.top) / height * (high - low)
         return at, max(low, min(high, value))
 
@@ -194,7 +297,17 @@ class Automation(QWidget):
                 p.setPen(pen(TEXT, 1.2))
                 p.setBrush(color(self.win.track.color))
                 p.drawEllipse(QPointF(x, y), 4.5, 4.5)
-        play = self.left + float(self.win.cursor()) / end * width
+        cursor = self.win.cursor()
+        if (
+            isinstance(self.target, tuple)
+            and self.target[0] == "midi"
+            and self.win.region
+            and self.win.pattern
+        ):
+            cursor = (
+                cursor - self.win.region.at + self.win.region.offset
+            ) % self.win.pattern.length
+        play = self.left + float(cursor) / end * width
         if self.left <= play <= self.left + width:
             line(p, play, self.top, play, self.top + height, GOLD, 1.2)
         words(
@@ -215,7 +328,9 @@ class Automation(QWidget):
             return
         if event.button() == RIGHT:
             self.win.remember()
-            self.points().pop(index)
+            points = self.points()
+            points.pop(index)
+            self.replace_points(points)
             self.win.changed()
             return
         if event.button() == LEFT:
@@ -226,13 +341,16 @@ class Automation(QWidget):
         if self.drag is None:
             return
         at, value = self.value_at(event.position())
-        self.points()[self.drag] = (str(at), round(value, 6))
+        points = self.points()
+        points[self.drag] = (str(at), round(value, 6))
+        self.replace_points(points)
         self.update()
 
     def mouseReleaseEvent(self, event):
         if self.drag is None:
             return
-        self.points().sort(key=lambda item: beat(item[0]))
+        points = sorted(self.points(), key=lambda item: beat(item[0]))
+        self.replace_points(points)
         self.drag = None
         self.win.changed()
 
@@ -241,8 +359,9 @@ class Automation(QWidget):
             return
         at, value = self.value_at(event.position())
         self.win.remember()
-        self.points().append((str(at), round(value, 6)))
-        self.points().sort(key=lambda item: beat(item[0]))
+        points = self.points()
+        points.append((str(at), round(value, 6)))
+        self.replace_points(sorted(points, key=lambda item: beat(item[0])))
         self.win.changed()
 
 
