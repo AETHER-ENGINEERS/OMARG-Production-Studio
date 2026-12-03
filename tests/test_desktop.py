@@ -121,6 +121,25 @@ class DesktopTests(unittest.TestCase):
             w.on_midi(Message("note_on", note=41, velocity=100), time.monotonic())
             self.assertNotEqual(w.track.id, first.id)
 
+    def test_graphical_automation_adds_and_removes_points(self):
+        w = self.w
+        w.show_editor(3)
+        index = w.automation_target.findText("Pan")
+        self.assertGreaterEqual(index, 0)
+        w.automation_target.setCurrentIndex(index)
+        self.app.processEvents()
+        editor = w.automation
+        point = QPoint(editor.left + 120, editor.top + 55)
+        QTest.mouseDClick(editor, Qt.MouseButton.LeftButton, pos=point)
+        self.app.processEvents()
+        points = w.track.automation_lanes["pan"]
+        self.assertEqual(len(points), 1)
+        x, y = editor.xy(*points[0])
+        QTest.mouseClick(
+            editor, Qt.MouseButton.RightButton, pos=QPoint(round(x), round(y))
+        )
+        self.assertEqual(points, [])
+
 
 class WorkerProtocolTests(unittest.TestCase):
     def test_explicit_worker_submit_resume_and_download(self):

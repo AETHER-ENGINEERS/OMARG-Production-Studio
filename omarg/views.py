@@ -2,10 +2,13 @@
 
 import math
 from fractions import Fraction as F
+
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QPainter, QPolygonF
+from PySide6.QtGui import QPainter, QPainterPath, QPolygonF
 from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
+from .clock import beat
+from .project import VOICES, Note
 from .theme import (
     BG,
     DIM,
@@ -21,15 +24,226 @@ from .theme import (
     color,
     glyph,
     line,
+    pen,
     words,
 )
-from .project import Note, VOICES
-from .clock import beat
 
 CENTER = Qt.AlignmentFlag.AlignCenter
 LEFT = Qt.MouseButton.LeftButton
 RIGHT = Qt.MouseButton.RightButton
 NAMES = ("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+
+
+class Automation(QWidget):
+    """Graphical, exact-position automation editor for mixer and plugin lanes."""
+
+    left = 72
+    right = 18
+    top = 31
+    bottom = 29
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.target = "volume"
+        self.target_name = "Volume multiplier"
+        self.drag = None
+        self.setMinimumHeight(150)
+        self.setMouseTracking(True)
+        self.setToolTip(
+            "Double-click to add a point. Drag a point to edit it. Right-click to remove it."
+        )
+
+    def options(self):
+        result = [
+            ("Volume multiplier", "volume"),
+            ("Pan", "pan"),
+            ("Reverb send", "send"),
+        ]
+        track = self.win.track
+        if not track:
+            return result
+        specs = ([track.instrument] if track.instrument else []) + list(track.fx)
+        for index, spec in enumerate(specs):
+            is_instrument = index == 0 and bool(track.instrument)
+            location = "instrument" if is_instrument else index - bool(track.instrument)
+            prefix = "Instrument" if is_instrument else f"Insert {int(location) + 1}"
+            for key in spec.get("automation", {}):
+                result.append((f"{prefix} · {key}", ("plugin", location, key)))
+        return result
+
+    def set_target(self, target, name=None):
+        self.target = target or "volume"
+        self.target_name = name or str(target)
+        self.drag = None
+        self.update()
+
+    def points(self):
+        track = self.win.track
+        if not track:
+            return []
+        if self.target == "volume":
+            return track.automation
+        if self.target in ("pan", "send"):
+            return track.automation_lanes.setdefault(self.target, [])
+        if isinstance(self.target, tuple) and self.target[0] == "plugin":
+            _, location, key = self.target
+            spec = (
+                track.instrument
+                if location == "instrument"
+                else track.fx[int(location)]
+            )
+            return spec.setdefault("automation", {}).setdefault(key, [])
+        return []
+
+    def limits(self):
+        if self.target == "volume":
+            return 0.0, 2.0
+        if self.target == "pan":
+            return -1.0, 1.0
+        return 0.0, 1.0
+
+    def metrics(self):
+        width = max(1, self.width() - self.left - self.right)
+        height = max(1, self.height() - self.top - self.bottom)
+        end = max(float(self.win.project.end), 4.0)
+        return width, height, end
+
+    def xy(self, at, value):
+        width, height, end = self.metrics()
+        low, high = self.limits()
+        x = self.left + float(beat(at)) / end * width
+        y = self.top + (high - float(value)) / (high - low) * height
+        return x, y
+
+    def value_at(self, point):
+        width, height, end = self.metrics()
+        low, high = self.limits()
+        at = snap(
+            max(0, min(end, (point.x() - self.left) / width * end)), self.win.grid
+        )
+        value = high - (point.y() - self.top) / height * (high - low)
+        return at, max(low, min(high, value))
+
+    def nearest(self, point):
+        best = None
+        for index, (at, value) in enumerate(self.points()):
+            x, y = self.xy(at, value)
+            distance = math.hypot(point.x() - x, point.y() - y)
+            if distance <= 11 and (best is None or distance < best[0]):
+                best = (distance, index)
+        return None if best is None else best[1]
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), color(BG))
+        width, height, end = self.metrics()
+        low, high = self.limits()
+        box(p, self.left, self.top, width, height, "#17151c", 3, LINE)
+        for step in range(5):
+            y = self.top + height * step / 4
+            value = high - (high - low) * step / 4
+            line(p, self.left, y, self.left + width, y, "#2c2832")
+            words(
+                p,
+                5,
+                y - 9,
+                self.left - 12,
+                18,
+                f"{value:.2f}",
+                DIM,
+                9,
+                500,
+                Qt.AlignmentFlag.AlignRight,
+                True,
+            )
+        bar = self.win.project.conductor[0].bar
+        pos = F(0)
+        while float(pos) <= end:
+            x = self.left + float(pos) / end * width
+            strong = pos % bar == 0
+            line(
+                p, x, self.top, x, self.top + height, "#403847" if strong else "#26222b"
+            )
+            if strong:
+                words(
+                    p,
+                    x + 4,
+                    4,
+                    60,
+                    20,
+                    str(int(pos / bar) + 1),
+                    MUTED,
+                    9,
+                    550,
+                    mono=True,
+                )
+            pos += F(1)
+        points = sorted((beat(at), float(value)) for at, value in self.points())
+        if points:
+            path = QPainterPath()
+            x, y = self.xy(*points[0])
+            path.moveTo(x, y)
+            for at, value in points[1:]:
+                path.lineTo(*self.xy(at, value))
+            p.setPen(pen(self.win.track.color, 2.2))
+            p.drawPath(path)
+            for at, value in points:
+                x, y = self.xy(at, value)
+                p.setPen(pen(TEXT, 1.2))
+                p.setBrush(color(self.win.track.color))
+                p.drawEllipse(QPointF(x, y), 4.5, 4.5)
+        play = self.left + float(self.win.cursor()) / end * width
+        if self.left <= play <= self.left + width:
+            line(p, play, self.top, play, self.top + height, GOLD, 1.2)
+        words(
+            p,
+            self.left,
+            self.height() - self.bottom + 4,
+            width,
+            20,
+            self.target_name,
+            MUTED,
+            10,
+            600,
+        )
+
+    def mousePressEvent(self, event):
+        index = self.nearest(event.position())
+        if index is None:
+            return
+        if event.button() == RIGHT:
+            self.win.remember()
+            self.points().pop(index)
+            self.win.changed()
+            return
+        if event.button() == LEFT:
+            self.win.remember()
+            self.drag = index
+
+    def mouseMoveEvent(self, event):
+        if self.drag is None:
+            return
+        at, value = self.value_at(event.position())
+        self.points()[self.drag] = (str(at), round(value, 6))
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self.drag is None:
+            return
+        self.points().sort(key=lambda item: beat(item[0]))
+        self.drag = None
+        self.win.changed()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != LEFT:
+            return
+        at, value = self.value_at(event.position())
+        self.win.remember()
+        self.points().append((str(at), round(value, 6)))
+        self.points().sort(key=lambda item: beat(item[0]))
+        self.win.changed()
 
 
 def pitchname(n):
