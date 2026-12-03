@@ -140,6 +140,23 @@ class DesktopTests(unittest.TestCase):
         )
         self.assertEqual(points, [])
 
+    def test_track_rack_bypass_and_reorder(self):
+        w = self.w
+        w.track.fx = [
+            {"type": "Chorus", "params": {}},
+            {"type": "Limiter", "params": {}},
+        ]
+        w.show_editor(4)
+        self.app.processEvents()
+        self.assertEqual(w.edit_stack.currentIndex(), 4)
+        first = w.track.fx[0]
+        w.toggle_rack_effect(first)
+        self.assertFalse(first["enabled"])
+        w.move_rack_effect(0, 1)
+        self.assertIs(w.track.fx[1], first)
+        w.toggle_rack_instrument()
+        self.assertFalse(w.track.instrument_enabled)
+
 
 class WorkerProtocolTests(unittest.TestCase):
     def test_explicit_worker_submit_resume_and_download(self):

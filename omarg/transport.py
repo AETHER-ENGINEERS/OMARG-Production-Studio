@@ -5,6 +5,7 @@ import gc
 import math
 import os
 import sys
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
@@ -16,6 +17,91 @@ from .audio import Renderer, voice
 from .clock import beat
 from .project import Region
 from .recording import RecordingPlan
+
+
+@dataclass
+class LiveVoice:
+    key: tuple
+    name: str
+    pitch: int
+    velocity: float
+    on: int
+    attack: float
+    release: float
+    off: int | None = None
+    released: bool = False
+    serial: int = 0
+
+
+class LiveVoicePool:
+    """Per-note live state with sustain, retriggering and deterministic stealing."""
+
+    def __init__(self):
+        self.voices = []
+        self.held = {}
+        self.sustained = set()
+        self.serial = 0
+
+    def clear(self):
+        self.voices.clear()
+        self.held.clear()
+        self.sustained.clear()
+
+    def note_on(self, key, name, velocity, frame, limit, attack, release):
+        previous = self.held.pop(key, None)
+        if previous is not None:
+            previous.off = frame
+            previous.released = True
+        active = [
+            voice
+            for voice in self.voices
+            if voice.off is None and voice.key[0] == key[0]
+        ]
+        if len(active) >= max(1, int(limit)):
+            victim = min(active, key=lambda voice: (voice.on, voice.serial))
+            victim.off = frame
+            victim.released = True
+            if self.held.get(victim.key) is victim:
+                del self.held[victim.key]
+        self.serial += 1
+        voice = LiveVoice(
+            key,
+            name,
+            key[2],
+            velocity,
+            frame,
+            attack,
+            release,
+            serial=self.serial,
+        )
+        self.voices.append(voice)
+        self.held[key] = voice
+        return voice
+
+    def note_off(self, key, frame):
+        current = self.held.pop(key, None)
+        if current is None:
+            return None
+        current.released = True
+        if key[:2] not in self.sustained:
+            current.off = frame
+        return current
+
+    def pedal(self, group, down, frame):
+        if down:
+            self.sustained.add(group)
+            return
+        self.sustained.discard(group)
+        for live in self.voices:
+            if live.key[:2] == group and live.released and live.off is None:
+                live.off = frame
+
+    def prune(self, frame, rate):
+        self.voices = [
+            live
+            for live in self.voices
+            if live.off is None or frame - live.off <= max(0.7, live.release * 2) * rate
+        ]
 
 
 def write_range(track, start, end):
@@ -165,7 +251,7 @@ class Transport(QObject):
         self.output_device = self.input_device = None
         self.input_chunks = []
         self.input_rate = 0
-        self.live = {}
+        self.live = LiveVoicePool()
         self.engine = None
         self.performance = Performance(project)
         self.horizon = 0
@@ -364,13 +450,24 @@ class Transport(QObject):
                     continue
                 n = min(n, loop_end - self.frame)
             buf = self.engine.block(self.frame, n)
-            for key, (name, pitch, vel, on, off) in list(self.live.items()):
-                age = (np.arange(n) + self.frame - on) / self.rate
-                held = (off - on) / self.rate if off is not None else 1e10
-                if off is not None and age[0] > held + 0.7:
-                    del self.live[key]
-                    continue
-                buf += voice(name, pitch, np.maximum(0, age), held, vel)[:, None] * 0.55
+            for live in self.live.voices:
+                age = (np.arange(n) + self.frame - live.on) / self.rate
+                held = (
+                    (live.off - live.on) / self.rate if live.off is not None else 1e10
+                )
+                buf += (
+                    voice(
+                        live.name,
+                        live.pitch,
+                        np.maximum(0, age),
+                        held,
+                        live.velocity,
+                        live.attack,
+                        live.release,
+                    )[:, None]
+                    * 0.55
+                )
+            self.live.prune(self.frame + n, self.rate)
             if (
                 self.source
                 and self.project.recording["monitor"]

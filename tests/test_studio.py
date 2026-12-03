@@ -13,7 +13,7 @@ from omarg.demo import night_transit
 from omarg.midi import export_midi, import_midi
 from omarg.project import Note, Project, Region, Track, blank
 from omarg.recording import RecordingPlan
-from omarg.transport import Performance, write_range
+from omarg.transport import LiveVoicePool, Performance, write_range
 
 
 class TimingTests(unittest.TestCase):
@@ -111,6 +111,61 @@ class SessionTests(unittest.TestCase):
 
 
 class AudioTests(unittest.TestCase):
+    def test_live_polyphony_retrigger_steal_and_sustain(self):
+        pool = LiveVoicePool()
+        first = pool.note_on(("track", 0, 60), "Prism Keys", 0.8, 0, 2, 0.01, 0.2)
+        second = pool.note_on(("track", 0, 64), "Prism Keys", 0.7, 10, 2, 0.01, 0.2)
+        third = pool.note_on(("track", 0, 67), "Prism Keys", 0.9, 20, 2, 0.01, 0.2)
+        self.assertEqual(first.off, 20)
+        self.assertIsNone(second.off)
+        self.assertIsNone(third.off)
+        retrigger = pool.note_on(("track", 0, 67), "Prism Keys", 1.0, 30, 2, 0.01, 0.2)
+        self.assertEqual(third.off, 30)
+        self.assertIs(pool.held[("track", 0, 67)], retrigger)
+
+        pool.clear()
+        pool.pedal(("track", 0), True, 0)
+        sustained = pool.note_on(("track", 0, 60), "Prism Keys", 0.8, 0, 8, 0.01, 0.2)
+        pool.note_off(("track", 0, 60), 40)
+        self.assertTrue(sustained.released)
+        self.assertIsNone(sustained.off)
+        pool.pedal(("track", 0), False, 80)
+        self.assertEqual(sustained.off, 80)
+
+        pool.clear()
+        left = pool.note_on(("left", 0, 48), "Sub Current", 0.8, 0, 1, 0.01, 0.2)
+        pool.note_on(("right", 0, 72), "Prism Keys", 0.8, 1, 1, 0.01, 0.2)
+        self.assertIsNone(left.off)
+
+    def test_built_in_polyphony_limit_and_bypassed_plugin(self):
+        p = blank()
+        track = p.tracks[0]
+        track.polyphony = 2
+        pattern = p.pattern(
+            "Chord",
+            4,
+            [
+                Note(F(0), F(2), 60),
+                Note(F(1, 4), F(2), 64),
+                Note(F(1, 2), F(2), 67),
+            ],
+        )
+        track.regions = [Region(pattern.id, F(0), F(4))]
+        lane = Renderer(p, rate=48000).lanes[0]
+        by_pitch = {event.pitch: event for event in lane.events}
+        self.assertEqual(by_pitch[60].end, by_pitch[67].onset)
+        restored = Project.from_manifest(p.manifest(), p.assets)
+        self.assertEqual(restored.tracks[0].polyphony, 2)
+        invalid = p.manifest()
+        invalid["tracks"][0]["polyphony"] = 0
+        with self.assertRaisesRegex(ValueError, "polyphony"):
+            Project.from_manifest(invalid, p.assets)
+
+        track.instrument = {"path": "/disabled.vst3", "enabled": False}
+        with patch("omarg.audio.open_plugin", side_effect=AssertionError("opened")):
+            disabled = Renderer(p, rate=48000)
+        self.assertIsNone(disabled.lanes[0].instrument)
+
     def test_block_size_invariance_and_nonzero_audio(self):
         p = night_transit()
 
