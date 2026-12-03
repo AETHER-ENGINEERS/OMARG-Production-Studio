@@ -2693,7 +2693,7 @@ class Window(QMainWindow):
                 raise ValueError(f"Value must be between {low:g} and {high:g}.")
             parsed.append((str(at), value))
         self.remember()
-        points[:] = sorted(parsed, key=lambda item: beat(item[0]))
+        self.automation.replace_points(sorted(parsed, key=lambda item: beat(item[0])))
         self.changed()
 
     def open_automation(self, track):
@@ -2728,7 +2728,7 @@ class Window(QMainWindow):
         if not points:
             return
         self.remember()
-        points.clear()
+        self.automation.replace_points([])
         self.changed()
 
     def route_track(self, t):

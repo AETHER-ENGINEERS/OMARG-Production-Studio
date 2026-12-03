@@ -142,6 +142,22 @@ class DesktopTests(unittest.TestCase):
         )
         self.assertEqual(points, [])
 
+        editor.set_target(("midi", "control_change", 64, 0), "Clip · Sustain pedal")
+        editor.replace_points([("1/4", 127), ("1", 0)])
+        events = w.pattern.events
+        self.assertEqual(
+            [(event.at, event.data1, event.data2) for event in events],
+            [(F(1, 4), 64, 127), (F(1), 64, 0)],
+        )
+        self.assertEqual(editor.points(), [("1/4", 127), ("1", 0)])
+        self.assertEqual(editor.limits(), (0.0, 127.0))
+        editor.set_target(("midi", "control_change", 74, 0), "Clip · CC 74")
+        editor.replace_points([("1/2", 93)])
+        self.assertIn(
+            ("Clip · CC 74", ("midi", "control_change", 74, 0)),
+            editor.options(),
+        )
+
     def test_track_rack_bypass_and_reorder(self):
         w = self.w
         w.track.fx = [
