@@ -8,6 +8,8 @@ from fractions import Fraction as F
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from mido import Message
 from PySide6.QtCore import QPoint, QSettings, Qt
@@ -15,7 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from omarg.app import STYLE, Window
-from omarg.audio import export_audio
+from omarg.audio import Renderer, export_audio
 from omarg.project import Project
 from omarg.workers import Worker
 
@@ -156,6 +158,31 @@ class DesktopTests(unittest.TestCase):
         self.assertIs(w.track.fx[1], first)
         w.toggle_rack_instrument()
         self.assertFalse(w.track.instrument_enabled)
+
+    def test_live_controller_selects_multisample_layer(self):
+        w = self.w
+        track = w.track
+        asset = w.project.add_audio(np.ones(2048, np.float32) * 0.2, 48000)
+        track.layers = [
+            {
+                "asset": asset,
+                "root": 60,
+                "low": 48,
+                "high": 72,
+                "min_velocity": 64,
+                "max_velocity": 127,
+            }
+        ]
+        track.armed = True
+        w.transport.engine = Renderer(w.project, rate=48000)
+        w.transport.playing = True
+        w.on_midi(Message("note_on", note=65, velocity=96), time.monotonic())
+        live = w.transport.live.voices[-1]
+        self.assertEqual((live.sample_id, live.root, live.pitch), (asset, 60, 65))
+        w.on_midi(Message("note_off", note=65), time.monotonic())
+        self.assertEqual(live.off, w.transport.frame)
+        w.transport.playing = False
+        w.transport.live.clear()
 
 
 class WorkerProtocolTests(unittest.TestCase):

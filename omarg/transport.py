@@ -13,7 +13,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QAudioSource, QMediaDevices
 
-from .audio import Renderer, voice
+from .audio import Renderer, sampler_voice, voice
 from .clock import beat
 from .project import Region
 from .recording import RecordingPlan
@@ -28,6 +28,8 @@ class LiveVoice:
     on: int
     attack: float
     release: float
+    sample_id: str = ""
+    root: int = 60
     off: int | None = None
     released: bool = False
     serial: int = 0
@@ -47,7 +49,18 @@ class LiveVoicePool:
         self.held.clear()
         self.sustained.clear()
 
-    def note_on(self, key, name, velocity, frame, limit, attack, release):
+    def note_on(
+        self,
+        key,
+        name,
+        velocity,
+        frame,
+        limit,
+        attack,
+        release,
+        sample_id="",
+        root=60,
+    ):
         previous = self.held.pop(key, None)
         if previous is not None:
             previous.off = frame
@@ -72,6 +85,8 @@ class LiveVoicePool:
             frame,
             attack,
             release,
+            sample_id,
+            root,
             serial=self.serial,
         )
         self.voices.append(voice)
@@ -455,8 +470,20 @@ class Transport(QObject):
                 held = (
                     (live.off - live.on) / self.rate if live.off is not None else 1e10
                 )
-                buf += (
-                    voice(
+                if live.sample_id in self.engine.assets:
+                    sample, sample_rate = self.engine.assets[live.sample_id]
+                    signal = sampler_voice(
+                        sample,
+                        sample_rate,
+                        live.pitch,
+                        live.root,
+                        np.maximum(0, age),
+                        held,
+                        live.velocity,
+                        live.release,
+                    ).T
+                else:
+                    signal = voice(
                         live.name,
                         live.pitch,
                         np.maximum(0, age),
@@ -465,8 +492,7 @@ class Transport(QObject):
                         live.attack,
                         live.release,
                     )[:, None]
-                    * 0.55
-                )
+                buf += signal * 0.55
             self.live.prune(self.frame + n, self.rate)
             if (
                 self.source

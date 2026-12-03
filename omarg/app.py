@@ -2346,14 +2346,28 @@ class Window(QMainWindow):
                 plug_lane.live_messages.append((bytes(msg.bytes()), 0.0))
             if on:
                 if built_in:
+                    velocity = msg.velocity / 127
+                    layer = next(
+                        (
+                            item
+                            for item in t.layers
+                            if item["low"] <= msg.note <= item["high"]
+                            and item["min_velocity"]
+                            <= msg.velocity
+                            <= item["max_velocity"]
+                        ),
+                        None,
+                    )
                     tr.live.note_on(
                         key,
                         t.voice,
-                        msg.velocity / 127,
+                        velocity,
                         tr.frame,
                         t.polyphony,
                         t.attack,
                         t.release,
+                        layer["asset"] if layer else t.sample,
+                        layer["root"] if layer else 60,
                     )
                 if tr.recording:
                     self.held[key] = (stamp, msg.velocity / 127)

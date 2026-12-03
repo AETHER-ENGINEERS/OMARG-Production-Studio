@@ -13,7 +13,7 @@ from omarg.demo import night_transit
 from omarg.midi import export_midi, import_midi
 from omarg.project import Note, Project, Region, Track, blank
 from omarg.recording import RecordingPlan
-from omarg.transport import LiveVoicePool, Performance, write_range
+from omarg.transport import LiveVoicePool, Performance, Transport, write_range
 
 
 class TimingTests(unittest.TestCase):
@@ -165,6 +165,33 @@ class AudioTests(unittest.TestCase):
         with patch("omarg.audio.open_plugin", side_effect=AssertionError("opened")):
             disabled = Renderer(p, rate=48000)
         self.assertIsNone(disabled.lanes[0].instrument)
+
+    def test_live_sampler_uses_polyphonic_voice_path(self):
+        p = blank()
+        rate = 48000
+        data = (np.sin(np.arange(rate // 2) * 2 * np.pi * 220 / rate) * 0.45).astype(
+            np.float32
+        )
+        asset = p.add_audio(data, rate)
+        transport = Transport(p)
+        transport.rate = rate
+        transport.engine = Renderer(p, rate=rate)
+        live = transport.live.note_on(
+            (p.tracks[0].id, 0, 60),
+            p.tracks[0].voice,
+            0.9,
+            0,
+            8,
+            0.01,
+            0.2,
+            asset,
+            60,
+        )
+        self.assertEqual((live.sample_id, live.root), (asset, 60))
+        rendered = transport.render(2048)
+        self.assertEqual(rendered.shape, (2048, 2))
+        self.assertGreater(np.max(np.abs(rendered)), 0.1)
+        np.testing.assert_allclose(rendered[:, 0], rendered[:, 1], atol=1e-7)
 
     def test_block_size_invariance_and_nonzero_audio(self):
         p = night_transit()
