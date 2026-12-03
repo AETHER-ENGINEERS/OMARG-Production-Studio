@@ -11,7 +11,7 @@ from omarg.audio import Renderer, export_audio
 from omarg.clock import Clock, Marker
 from omarg.demo import night_transit
 from omarg.midi import export_midi, import_midi
-from omarg.project import Note, Project, Region, Track, blank
+from omarg.project import MidiEvent, Note, Project, Region, Track, blank
 from omarg.recording import RecordingPlan
 from omarg.transport import LiveVoicePool, Performance, Transport, write_range
 
@@ -108,6 +108,10 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(note.at, F(1, 16))
         self.assertEqual(note.length, F(7, 16))
         self.assertEqual(note.velocity, 0.82)
+        event = plan.events(
+            passes[1], [(4.03125, MidiEvent(F(0), "control_change", 0, 64, 127))]
+        )[0]
+        self.assertEqual((event.at, event.data1, event.data2), (F(1, 16), 64, 127))
 
 
 class AudioTests(unittest.TestCase):
@@ -165,6 +169,47 @@ class AudioTests(unittest.TestCase):
         with patch("omarg.audio.open_plugin", side_effect=AssertionError("opened")):
             disabled = Renderer(p, rate=48000)
         self.assertIsNone(disabled.lanes[0].instrument)
+
+    def test_expression_is_portable_and_scheduled_for_plugin_playback(self):
+        p = blank()
+        track = p.tracks[0]
+        pattern = p.pattern(
+            "Expression",
+            4,
+            [Note(F(0), F(1), 60)],
+            events=[
+                MidiEvent(F(1, 4), "control_change", 2, 64, 127),
+                MidiEvent(F(1, 2), "pitchwheel", 2, 4096),
+            ],
+        )
+        track.regions = [Region(pattern.id, F(0), F(4))]
+        lane = Renderer(p, rate=48000).lanes[0]
+        messages = {at: data for at, data in lane.messages}
+        self.assertEqual(messages[lane.sample(F(1, 4))], bytes((0xB2, 64, 127)))
+        self.assertEqual(messages[lane.sample(F(1, 2))], bytes((0xE2, 0, 96)))
+        restored = Project.from_manifest(p.manifest(), p.assets)
+        event = restored.patterns[pattern.id].events[1]
+        self.assertEqual(
+            (event.at, event.type, event.data1), (F(1, 2), "pitchwheel", 4096)
+        )
+
+    def test_recorded_sustain_extends_built_in_arrangement_voice(self):
+        p = blank()
+        track = p.tracks[0]
+        pattern = p.pattern(
+            "Pedal",
+            2,
+            [Note(F(0), F(1, 2), 60)],
+            events=[
+                MidiEvent(F(1, 4), "control_change", 0, 64, 127),
+                MidiEvent(F(1), "control_change", 0, 64, 0),
+            ],
+        )
+        track.regions = [Region(pattern.id, F(0), F(2))]
+        lane = Renderer(p, rate=48000).lanes[0]
+        self.assertEqual(lane.events[0].held, lane.sample(F(1)))
+        note_off = [at for at, message in lane.messages if message[0] & 0xF0 == 0x80]
+        self.assertEqual(note_off, [lane.sample(F(1, 2))])
 
     def test_live_sampler_uses_polyphonic_voice_path(self):
         p = blank()
@@ -318,7 +363,15 @@ class AudioTests(unittest.TestCase):
     def test_midi_round_trip(self):
         p = blank()
         t = p.tracks[0]
-        k = p.pattern("phrase", 4, [Note(F(1, 3), F(2, 3), 67, 0.75)])
+        k = p.pattern(
+            "phrase",
+            4,
+            [Note(F(1, 3), F(2, 3), 67, 0.75, 3)],
+            events=[
+                MidiEvent(F(1, 4), "control_change", 3, 64, 127),
+                MidiEvent(F(1, 2), "pitchwheel", 3, -2048),
+            ],
+        )
         t.regions.append(Region(k.id, F(0), F(4)))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "song.mid"
@@ -326,7 +379,17 @@ class AudioTests(unittest.TestCase):
             q = blank()
             new = import_midi(q, path)
         n = q.patterns[new[0].regions[0].pattern].notes[0]
-        self.assertEqual((n.at, n.length, n.pitch), (F(1, 3), F(2, 3), 67))
+        self.assertEqual(
+            (n.at, n.length, n.pitch, n.channel), (F(1, 3), F(2, 3), 67, 3)
+        )
+        events = q.patterns[new[0].regions[0].pattern].events
+        self.assertEqual(
+            [(event.at, event.type, event.data1, event.data2) for event in events],
+            [
+                (F(1, 4), "control_change", 64, 127),
+                (F(1, 2), "pitchwheel", -2048, 0),
+            ],
+        )
 
 
 if __name__ == "__main__":

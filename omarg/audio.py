@@ -130,6 +130,37 @@ def limit_polyphony(events, voices):
         active.append(event)
 
 
+def midi_bytes(event, channel=None):
+    """Encode a stored expression event without requiring mido in the audio thread."""
+    channel = event.channel if channel is None else channel
+    status = {
+        "control_change": 0xB0,
+        "pitchwheel": 0xE0,
+        "aftertouch": 0xD0,
+        "polytouch": 0xA0,
+        "program_change": 0xC0,
+    }[event.type] | channel
+    if event.type == "pitchwheel":
+        value = max(0, min(16383, event.data1 + 8192))
+        return bytes((status, value & 0x7F, value >> 7))
+    if event.type in ("aftertouch", "program_change"):
+        return bytes((status, max(0, min(127, event.data1))))
+    return bytes((status, max(0, min(127, event.data1)), max(0, min(127, event.data2))))
+
+
+def sustained_until(release, pedal_events, boundary, channel):
+    """Extend a note-off to pedal-up when CC64 is down at release."""
+    down = False
+    for position, state, event_channel in pedal_events:
+        if event_channel != channel:
+            continue
+        if position <= release:
+            down = state
+        elif down and not state:
+            return min(position, boundary)
+    return boundary if down else release
+
+
 class Lane:
     def __init__(self, project, track, rate, trusted, assets, warnings):
         self.track, self.rate, self.clock, self.assets = (
@@ -195,15 +226,36 @@ class Lane:
                 continue
             phase = r.offset % p.length
             origin = r.at - phase
+            origins = []
             while origin < r.at + r.length:
+                origins.append(origin)
+                origin += p.length
+            pedal_events = sorted(
+                (cycle + event.at, event.data2 >= 64, event.channel)
+                for cycle in origins
+                for event in p.events
+                if event.type == "control_change"
+                and event.data1 == 64
+                and cycle + event.at < r.at + r.length
+            )
+            for origin in origins:
+                for event in p.events:
+                    position = origin + event.at
+                    if r.at <= position < r.at + r.length:
+                        self.messages.append((self.sample(position), midi_bytes(event)))
                 for note in p.notes:
                     start = origin + note.at
-                    release = min(r.at + r.length, start + note.length)
+                    channel = note.channel if note.channel is not None else 0
+                    note_off = min(r.at + r.length, start + note.length)
+                    release = sustained_until(
+                        note_off, pedal_events, r.at + r.length, channel
+                    )
                     if release <= r.at or start >= r.at + r.length:
                         continue
                     onset = self.sample(start)
                     left = max(a, onset)
                     off = self.sample(release)
+                    message_off = self.sample(note_off)
                     tail = 0.65 if track.voice == "Pulse Kit" else track.release
                     end = min(b, off + int(rate * tail))
                     pitch = int(np.clip(note.pitch + r.transpose, 0, 127))
@@ -222,12 +274,17 @@ class Lane:
                         [
                             (
                                 left,
-                                bytes([144, pitch, max(1, int(note.velocity * 127))]),
+                                bytes(
+                                    [
+                                        0x90 | channel,
+                                        pitch,
+                                        max(1, int(note.velocity * 127)),
+                                    ]
+                                ),
                             ),
-                            (off, bytes([128, pitch, 0])),
+                            (message_off, bytes([0x80 | channel, pitch, 0])),
                         ]
                     )
-                origin += p.length
         self.events.sort(key=lambda e: e.start)
         if not track.instrument:
             limit_polyphony(self.events, track.polyphony)
