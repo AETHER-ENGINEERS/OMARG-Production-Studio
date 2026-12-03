@@ -176,6 +176,24 @@ class DesktopTests(unittest.TestCase):
         track.armed = True
         w.transport.engine = Renderer(w.project, rate=48000)
         w.transport.playing = True
+        w.transport.recording = True
+        w.transport.rendered_frames = 24000
+        w.on_midi(
+            Message("control_change", channel=2, control=64, value=127),
+            time.monotonic(),
+        )
+        captured = w.recorded_events[track.id][0]
+        self.assertAlmostEqual(captured[0], 0.5, places=2)
+        self.assertEqual(
+            (
+                captured[1].type,
+                captured[1].channel,
+                captured[1].data1,
+                captured[1].data2,
+            ),
+            ("control_change", 2, 64, 127),
+        )
+        w.transport.recording = False
         w.on_midi(Message("note_on", note=65, velocity=96), time.monotonic())
         live = w.transport.live.voices[-1]
         self.assertEqual((live.sample_id, live.root, live.pitch), (asset, 60, 65))

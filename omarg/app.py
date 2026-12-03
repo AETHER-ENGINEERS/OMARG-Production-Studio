@@ -55,7 +55,18 @@ from .controllers import (
 from .demo import night_transit
 from .dialogs import ask, chosen
 from .midi import export_midi, import_midi
-from .project import COLORS, VOICES, Note, Project, Region, Scene, Track, blank, uid
+from .project import (
+    COLORS,
+    VOICES,
+    MidiEvent,
+    Note,
+    Project,
+    Region,
+    Scene,
+    Track,
+    blank,
+    uid,
+)
 from .theme import (
     BG,
     DIM,
@@ -145,6 +156,7 @@ class Window(QMainWindow):
         self.port = None
         self.held = {}
         self.recorded = {}
+        self.recorded_events = {}
         self.page = 0
         self.editor = 0
         self.quantum = "Bar"
@@ -1709,6 +1721,7 @@ class Window(QMainWindow):
             self.remember()
             self.record_revision = self.project.snapshot()
             self.recorded = {}
+            self.recorded_events = {}
             self.held = {}
         try:
             tr.start(record, microphone)
@@ -1744,7 +1757,7 @@ class Window(QMainWindow):
             plan = tr.record_plan
             for (tid, channel, pitch), (start, velocity) in self.held.items():
                 self.recorded.setdefault(tid, []).append(
-                    (start, tr.capture_end, pitch, velocity)
+                    (start, tr.capture_end, pitch, velocity, channel)
                 )
             self.held.clear()
             audio = tr.captured_audio()
@@ -1779,9 +1792,10 @@ class Window(QMainWindow):
                         pat = self.project.pattern(name, length, asset=asset)
                     else:
                         notes = plan.notes(part, self.recorded.get(t.id, []))
-                        if not notes:
+                        events = plan.events(part, self.recorded_events.get(t.id, []))
+                        if not notes and not events:
                             continue
-                        pat = self.project.pattern(name, length, notes)
+                        pat = self.project.pattern(name, length, notes, events=events)
                     target = {
                         "name": name,
                         "revision": self.record_revision,
@@ -2287,8 +2301,9 @@ class Window(QMainWindow):
             "program_change",
         }
         if msg.type in expressive:
-            if self.transport.playing:
-                for lane in self.transport.engine.lanes:
+            tr = self.transport
+            if tr.playing:
+                for lane in tr.engine.lanes:
                     if lane.track.armed and (lane.instrument or lane.legacy_audio):
                         lane.live_messages.append((bytes(msg.bytes()), 0.0))
                 if msg.type == "control_change" and msg.control == 64:
@@ -2299,10 +2314,29 @@ class Window(QMainWindow):
                             and not track.instrument
                             and track.instrument_enabled
                         ):
-                            self.transport.live.pedal(
+                            tr.live.pedal(
                                 (track.id, msg.channel),
                                 msg.value >= 64,
-                                self.transport.frame,
+                                tr.frame,
+                            )
+                if tr.recording:
+                    stamp = max(0, tr.elapsed_capture - (time.monotonic() - received))
+                    data1, data2 = 0, 0
+                    if msg.type == "control_change":
+                        data1, data2 = msg.control, msg.value
+                    elif msg.type == "pitchwheel":
+                        data1 = msg.pitch
+                    elif msg.type == "aftertouch":
+                        data1 = msg.value
+                    elif msg.type == "polytouch":
+                        data1, data2 = msg.note, msg.value
+                    elif msg.type == "program_change":
+                        data1 = msg.program
+                    event = MidiEvent(F(0), msg.type, msg.channel, data1, data2)
+                    for track in self.project.tracks:
+                        if track.armed and track.voice != "Audio":
+                            self.recorded_events.setdefault(track.id, []).append(
+                                (stamp, event)
                             )
             return
         if msg.type not in ("note_on", "note_off"):
@@ -2340,7 +2374,7 @@ class Window(QMainWindow):
                 if key in self.held:
                     start, vel = self.held.pop(key)
                     self.recorded.setdefault(t.id, []).append(
-                        (start, max(start, stamp), msg.note, vel)
+                        (start, max(start, stamp), msg.note, vel, msg.channel)
                     )
             if plug_lane:
                 plug_lane.live_messages.append((bytes(msg.bytes()), 0.0))

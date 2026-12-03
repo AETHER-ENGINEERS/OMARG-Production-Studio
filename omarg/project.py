@@ -42,12 +42,45 @@ def uid():
     return uuid.uuid4().hex
 
 
+def valid_midi_event(event):
+    if event.type == "pitchwheel":
+        data_valid = -8192 <= event.data1 <= 8191 and event.data2 == 0
+    elif event.type in ("aftertouch", "program_change"):
+        data_valid = 0 <= event.data1 <= 127 and event.data2 == 0
+    else:
+        data_valid = 0 <= event.data1 <= 127 and 0 <= event.data2 <= 127
+    return (
+        event.type
+        in {
+            "control_change",
+            "pitchwheel",
+            "aftertouch",
+            "polytouch",
+            "program_change",
+        }
+        and 0 <= event.channel <= 15
+        and data_valid
+    )
+
+
 @dataclass
 class Note:
     at: Fraction
     length: Fraction
     pitch: int
     velocity: float = 0.8
+    channel: int | None = None
+
+
+@dataclass
+class MidiEvent:
+    """A portable non-note MIDI event stored relative to a pattern."""
+
+    at: Fraction
+    type: str
+    channel: int = 0
+    data1: int = 0
+    data2: int = 0
 
 
 @dataclass
@@ -57,6 +90,7 @@ class Pattern:
     notes: list = field(default_factory=list)
     asset: str = ""
     id: str = field(default_factory=uid)
+    events: list = field(default_factory=list)
 
 
 @dataclass
@@ -143,8 +177,8 @@ class Project:
             default=self.conductor[0].bar * 4,
         )
 
-    def pattern(self, name, length, notes=(), asset=""):
-        p = Pattern(name, beat(length), list(notes), asset)
+    def pattern(self, name, length, notes=(), asset="", events=()):
+        p = Pattern(name, beat(length), list(notes), asset, events=list(events))
         self.patterns[p.id] = p
         return p
 
@@ -213,6 +247,9 @@ class Project:
         ]
         for key, p in data["patterns"].items():
             p["notes"] = [unpack(Note, n, ["at", "length"]) for n in p["notes"]]
+            p["events"] = [
+                unpack(MidiEvent, event, ["at"]) for event in p.get("events", [])
+            ]
             data["patterns"][key] = unpack(Pattern, p, ["length"])
         tracks = []
         for t in data["tracks"]:
@@ -228,10 +265,18 @@ class Project:
             if p.length <= 0 or (p.asset and p.asset not in assets):
                 raise ValueError("Invalid pattern length or missing audio.")
             if any(
-                n.length <= 0 or not 0 <= n.pitch <= 127 or not 0 <= n.velocity <= 1
+                n.length <= 0
+                or not 0 <= n.pitch <= 127
+                or not 0 <= n.velocity <= 1
+                or (n.channel is not None and not 0 <= n.channel <= 15)
                 for n in p.notes
             ):
                 raise ValueError("Invalid MIDI note.")
+            if any(
+                event.at < 0 or event.at >= p.length or not valid_midi_event(event)
+                for event in p.events
+            ):
+                raise ValueError("Invalid MIDI expression event.")
         for t in tracks:
             if not 1 <= t.polyphony <= 128:
                 raise ValueError("Built-in polyphony must be between 1 and 128 voices.")

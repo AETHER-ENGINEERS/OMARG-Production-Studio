@@ -49,7 +49,9 @@ class RecordingPlan:
         from .project import Note
 
         notes = []
-        for on, off, pitch, vel in events:
+        for captured in events:
+            on, off, pitch, vel, *extra = captured
+            channel = extra[0] if extra else None
             start, end = max(on, part.first), min(off, part.last)
             if start >= end:
                 continue
@@ -61,6 +63,19 @@ class RecordingPlan:
                     max(Fraction(1, 1000000), b - a),
                     pitch,
                     vel,
+                    channel,
                 )
             )
         return notes
+
+    def events(self, part, events):
+        """Map timestamped MIDI expression into one loop/punch pass."""
+        from dataclasses import replace
+
+        captured = []
+        for timestamp, event in events:
+            if not part.first <= timestamp < part.last:
+                continue
+            at = self.clock.position(self.start_time + timestamp - part.first) - part.at
+            captured.append(replace(event, at=max(Fraction(0), at)))
+        return captured
